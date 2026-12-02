@@ -73,7 +73,7 @@ namespace SurveyonApi.Controllers
                 // 큐마DB 목록 불러오기
                 if (gb == "qmlist")
                 {
-                    string user = req.user ?? "";
+                    string user = ResolveEffectiveUser(req.user);
                     string search = req.search ?? "";
                     string gubun = req.gubun ?? "1";
 
@@ -92,7 +92,7 @@ namespace SurveyonApi.Controllers
                     string pof = req.pof ?? "";
                     string proname = req.questionnaireName ?? "";
                     string server = req.servername ?? "";
-                    string user = req.user ?? "";
+                    string user = ResolveEffectiveUser(req.user);
 
                     DataTable select_map = await _mainRepository.RpsQmSelectDataMapAsync(projectnum, server, HttpContext.RequestAborted);
                     // DataTable select_map = new DataTable(); // Placeholder
@@ -152,7 +152,7 @@ namespace SurveyonApi.Controllers
                 {
                     string pof = req.pof ?? "";
                     string proname = req.projectname ?? "";
-                    string user = req.user ?? "";
+                    string user = ResolveEffectiveUser(req.user);
                     string mid = "";
                     string last = "";
 
@@ -221,21 +221,27 @@ namespace SurveyonApi.Controllers
                 }
                 else if (gb == "list")
                 {
-                    string user = req.user ?? "";
+                    string user = ResolveEffectiveUser(req.user);
+                    bool isMaster = IsMasterAccount;
                     string search = req.search ?? "";
                     string gubun = "1";
 
-                    var userInfo = await _mainRepository.SelectProLoginAsync(user, HttpContext.RequestAborted);
-                    string groupposition = userInfo.GroupPosition;
-
-                    string sqltext = $"select projectnum from public.pro_permission where (userid='{user}' or userid='all') ";
-                    if (groupposition != "일반" && groupposition != "고객")
+                    string sqltext = "";
+                    if (!isMaster)
                     {
-                        sqltext = $"select projectnum from public.pro_permission where (userid='{user}' or userid='all' or userid='hrc') ";
+                        var userInfo = await _mainRepository.SelectProLoginAsync(user, HttpContext.RequestAborted);
+                        string groupposition = userInfo.GroupPosition;
+                        string escapedUser = user.Replace("'", "''");
+
+                        sqltext = $"select projectnum from public.pro_permission where (userid='{escapedUser}' or userid='all') ";
+                        if (groupposition != "일반" && groupposition != "고객")
+                        {
+                            sqltext = $"select projectnum from public.pro_permission where (userid='{escapedUser}' or userid='all' or userid='hrc') ";
+                        }
                     }
 
-                    // 1. PostgreSQL 프로젝트 목록 0.03초(30ms) 즉시 반환
-                    object listinfo = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted);
+                    // 1. PostgreSQL 프로젝트 목록 0.03초(30ms) 즉시 반환 (마스터 계정은 pro_permission 필터 없이 전체 조회)
+                    object listinfo = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted, isMaster: isMaster);
 
                     // 2. 원격 MSSQL 2026 수집 및 자동 등록은 비동기 백그라운드 Task로 분리 (HTTP 응답 블로킹 제로)
                     string tokenKeyCopy = ExtractEffectiveToken(TokenKey);
@@ -342,7 +348,8 @@ namespace SurveyonApi.Controllers
                 }
                 else if (gb == "list_start")
                 {
-                    string user = req.user ?? "";
+                    string user = ResolveEffectiveUser(req.user);
+                    bool isMaster = IsMasterAccount;
                     string search = req.search ?? "";
                     bool forceNew = req.forceNew ?? false;
 
@@ -353,13 +360,18 @@ namespace SurveyonApi.Controllers
 
                     var progressState = _progressService.CreateOrGetJob(user, out string jobId, forceNew);
 
-                    var userInfo = await _mainRepository.SelectProLoginAsync(user, HttpContext.RequestAborted);
-                    string groupposition = userInfo.GroupPosition;
-
-                    string sqltext = $"select projectnum from public.pro_permission where (userid='{user}' or userid='all') ";
-                    if (groupposition != "일반" && groupposition != "고객")
+                    string sqltext = "";
+                    if (!isMaster)
                     {
-                        sqltext = $"select projectnum from public.pro_permission where (userid='{user}' or userid='all' or userid='hrc') ";
+                        var userInfo = await _mainRepository.SelectProLoginAsync(user, HttpContext.RequestAborted);
+                        string groupposition = userInfo.GroupPosition;
+                        string escapedUser = user.Replace("'", "''");
+
+                        sqltext = $"select projectnum from public.pro_permission where (userid='{escapedUser}' or userid='all') ";
+                        if (groupposition != "일반" && groupposition != "고객")
+                        {
+                            sqltext = $"select projectnum from public.pro_permission where (userid='{escapedUser}' or userid='all' or userid='hrc') ";
+                        }
                     }
 
                     if (progressState.Status == "completed" && !forceNew)
@@ -367,7 +379,7 @@ namespace SurveyonApi.Controllers
                         object? resultJson = progressState.ResultJson;
                         if (resultJson == null)
                         {
-                            resultJson = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted);
+                            resultJson = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted, isMaster: isMaster);
                             _progressService.CompleteJob(jobId, resultJson);
                         }
 
@@ -435,7 +447,7 @@ namespace SurveyonApi.Controllers
                     // check_progress_yn = 0 인 경우: 동기화 이벤트 대상이 없으므로 즉시 결과 반환 (프로그래스바 미구동)
                     if (check_progress_yn == 0)
                     {
-                        object listinfo = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted);
+                        object listinfo = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted, isMaster: isMaster);
                         _progressService.CompleteJob(jobId, listinfo);
 
                         return await ReturnResponse("777", new
@@ -551,7 +563,7 @@ namespace SurveyonApi.Controllers
 
                             progressSvc.UpdateProgress(jobId, 92, "최종 프로젝트 목록 데이터 구성 중...", totalCount, totalCount);
 
-                            object listinfo = await jsonHong.SelectProListInfoAsync(user, sqltext, CancellationToken.None);
+                            object listinfo = await jsonHong.SelectProListInfoAsync(user, sqltext, CancellationToken.None, isMaster: isMaster);
                             progressSvc.CompleteJob(jobId, listinfo);
                         }
                         catch (Exception ex)
@@ -574,7 +586,7 @@ namespace SurveyonApi.Controllers
                 else if (gb == "list_progress")
                 {
                     string jobid = req.jobid ?? "";
-                    string user = req.user ?? "";
+                    string user = ResolveEffectiveUser(req.user);
 
                     var progressState = _progressService.GetProgress(jobid, user);
                     if (progressState == null)
@@ -598,7 +610,7 @@ namespace SurveyonApi.Controllers
                 }
                 else if (gb == "top_toggle" || gb == "set_top")
                 {
-                    string user = req.user ?? "";
+                    string user = ResolveEffectiveUser(req.user);
                     string projectnum = req.projectnum ?? "";
                     string? targetTopYn = req.topyn;
 
@@ -607,7 +619,7 @@ namespace SurveyonApi.Controllers
                         return await ReturnError("701", "user 및 projectnum 파라미터가 필요합니다.");
                     }
 
-                    var (success, newTopYn) = await _mainRepository.UpdateProjectTopYnAsync(projectnum, user, targetTopYn, HttpContext.RequestAborted);
+                    var (success, newTopYn) = await _mainRepository.UpdateProjectTopYnAsync(projectnum, user, targetTopYn, isMaster: IsMasterAccount, ct: HttpContext.RequestAborted);
                     if (!success)
                     {
                         return await ReturnError("761", "상단 고정 상태 변경에 실패했습니다.");

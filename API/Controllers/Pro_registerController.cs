@@ -62,7 +62,7 @@ namespace SurveyonApi.Controllers
 
             string projectnum = req.projectnum.Trim();
             string server = string.IsNullOrEmpty(req.server) ? "rps" : req.server.Trim().ToLower();
-            string user = req.user?.Trim() ?? "";
+            string user = ResolveEffectiveUser(req.user);
             var ct = HttpContext.RequestAborted;
 
             try
@@ -99,7 +99,7 @@ namespace SurveyonApi.Controllers
             string server = string.IsNullOrEmpty(req.server) ? "rps" : req.server.Trim();
             string pof = req.pof?.Trim() ?? "";
             string proname = req.proname?.Trim() ?? "";
-            string user = req.user?.Trim() ?? "";
+            string user = ResolveEffectiveUser(req.user);
             var ct = HttpContext.RequestAborted;
 
             try
@@ -476,14 +476,13 @@ namespace SurveyonApi.Controllers
                         ?? "";
                 }
 
-                // Fallbacks for user
-                if (string.IsNullOrEmpty(user))
-                {
-                    user = HttpContext.Items["UserId"]?.ToString()?.Trim()
-                        ?? Request.Query["user"].FirstOrDefault()?.Trim()
+                // IDOR 방어: 토큰 검증으로 확정된 UserId를 1순위로 신뢰하고, 없는 경우에만 본문/쿼리/헤더 fallback 사용
+                string fallbackUser = !string.IsNullOrEmpty(user)
+                    ? user
+                    : (Request.Query["user"].FirstOrDefault()?.Trim()
                         ?? Request.Headers["user"].FirstOrDefault()?.Trim()
-                        ?? "";
-                }
+                        ?? "");
+                user = ResolveEffectiveUser(fallbackUser);
 
                 if (string.IsNullOrEmpty(projectnum) || dict.Count == 0)
                 {

@@ -45,13 +45,13 @@ namespace SurveyonApi.Repositories
         Task<bool> DeleteProjectListQuestionsAsync(string projectnum, List<string>? qnums, List<int>? ids, CancellationToken ct = default);
         Task<(bool success, int addedQCount, int updatedQCount, int addedPidCount)> InsertOpenDataAsync(string projectnum, string server, string pof, string proname, string user, bool isIncremental = false, CancellationToken ct = default);
         Task<bool> SyncProjectListMapIdFromSurveyonVariablesAsync(string projectnum, CancellationToken ct = default);
-        Task<DataTable> SelectProListInfoAsync(string userid, CancellationToken ct = default);
-        Task<(string, string)> GetUserGroupAsync(string userid, string projectnum, CancellationToken ct = default);
+        Task<DataTable> SelectProListInfoAsync(string userid, bool isMaster = false, CancellationToken ct = default);
+        Task<(string, string)> GetUserGroupAsync(string userid, string projectnum, bool isMaster = false, CancellationToken ct = default);
         Task<bool> SelectUserCheckAsync(string user, string key, CancellationToken ct = default);
         Task<string?> SelectUserByLoginKeyAsync(string key, CancellationToken ct = default);
         Task<Dictionary<string, string>> GetBulkAnswerCountsAsync(IEnumerable<string> projectNums, string type = "4", CancellationToken ct = default);
         Task<Dictionary<string, (string usergroup, string position, string? topyn)>> GetBulkUserGroupsAsync(string userId, IEnumerable<string> projectNums, CancellationToken ct = default);
-        Task<(bool success, string? newTopYn)> UpdateProjectTopYnAsync(string projectnum, string userId, string? topyn = null, CancellationToken ct = default);
+        Task<(bool success, string? newTopYn)> UpdateProjectTopYnAsync(string projectnum, string userId, string? topyn = null, bool isMaster = false, CancellationToken ct = default);
         Task<Dictionary<string, ProjectStatusInfo>> GetBulkProjectStatusListAsync(IEnumerable<string> projectNums, CancellationToken ct = default);
         Task<Dictionary<string, string>> GetBulkUserNamesAsync(IEnumerable<string> userIds, CancellationToken ct = default);
         Task<HashSet<string>> GetBulkSurveyonProjectPnsAsync(IEnumerable<string> projectNums, CancellationToken ct = default);

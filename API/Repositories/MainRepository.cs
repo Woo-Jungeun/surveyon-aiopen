@@ -478,6 +478,11 @@ namespace SurveyonApi.Repositories
             {
                 sql = "SELECT * FROM public.project_enter WHERE projectpof = @pn AND servername = 'NEW' ";
             }
+            else if (gubun == 4)
+            {
+                // 마스터 계정(onmaster / groupCode=12345678)용 전체 프로젝트 조회 (pro_permission 필터 제외)
+                sql = "SELECT * FROM public.project_enter WHERE 1=1 ";
+            }
 
             var parameters = new List<NpgsqlParameter>();
             if (gubun == 2 || gubun == 3)
@@ -2399,34 +2404,40 @@ namespace SurveyonApi.Repositories
             }
         }
 
-        public async Task<DataTable> SelectProListInfoAsync(string userid, CancellationToken ct = default)
+        public async Task<DataTable> SelectProListInfoAsync(string userid, bool isMaster = false, CancellationToken ct = default)
         {
-            var userInfo = await SelectProLoginAsync(userid, ct);
-            string groupposition = userInfo.GroupPosition;
+            string sql;
+            var parameters = new List<NpgsqlParameter>();
 
-            string sql = @"
-                SELECT * FROM public.project_list 
-                WHERE merge_pn IN (
-                    SELECT projectnum FROM public.pro_permission 
-                    WHERE userid = @userid OR userid = 'all'
-                )";
-
-            if (groupposition != "일반" && groupposition != "고객")
+            if (isMaster)
             {
+                sql = "SELECT * FROM public.project_list ORDER BY id/1 DESC";
+            }
+            else
+            {
+                var userInfo = await SelectProLoginAsync(userid, ct);
+                string groupposition = userInfo.GroupPosition;
+
                 sql = @"
                     SELECT * FROM public.project_list 
                     WHERE merge_pn IN (
                         SELECT projectnum FROM public.pro_permission 
-                        WHERE userid = @userid OR userid = 'all' OR userid = 'hrc'
+                        WHERE userid = @userid OR userid = 'all'
                     )";
+
+                if (groupposition != "일반" && groupposition != "고객")
+                {
+                    sql = @"
+                        SELECT * FROM public.project_list 
+                        WHERE merge_pn IN (
+                            SELECT projectnum FROM public.pro_permission 
+                            WHERE userid = @userid OR userid = 'all' OR userid = 'hrc'
+                        )";
+                }
+
+                sql += " ORDER BY id/1 DESC";
+                parameters.Add(new NpgsqlParameter("@userid", userid));
             }
-
-            sql += " ORDER BY id/1 DESC";
-
-            var parameters = new List<NpgsqlParameter>
-            {
-                new NpgsqlParameter("@userid", userid)
-            };
 
             try
             {
@@ -2438,7 +2449,7 @@ namespace SurveyonApi.Repositories
             }
         }
 
-        public async Task<(string, string)> GetUserGroupAsync(string userid, string projectnum, CancellationToken ct = default)
+        public async Task<(string, string)> GetUserGroupAsync(string userid, string projectnum, bool isMaster = false, CancellationToken ct = default)
         {
             string sql = "SELECT usergroup, position FROM public.pro_permission WHERE userid = @userid AND projectnum = @projectnum LIMIT 1";
             var parameters = new List<NpgsqlParameter>
@@ -2452,10 +2463,21 @@ namespace SurveyonApi.Repositories
                 DataTable dt = await _postgreLib.ExecuteQueryAsync(sql, parameters, "Postgres", ct);
                 if (dt.Rows.Count > 0)
                 {
-                    return (dt.Rows[0]["usergroup"]?.ToString() ?? "", dt.Rows[0]["position"]?.ToString() ?? "");
+                    string ug = dt.Rows[0]["usergroup"]?.ToString() ?? "";
+                    string pos = dt.Rows[0]["position"]?.ToString() ?? "";
+                    if (isMaster)
+                    {
+                        return ("관리자(관리,읽기,쓰기)", string.IsNullOrEmpty(pos) ? "관리자" : pos);
+                    }
+                    return (ug, pos);
                 }
             }
             catch { }
+
+            if (isMaster)
+            {
+                return ("관리자(관리,읽기,쓰기)", "관리자");
+            }
             return ("", "");
         }
         public async Task<bool> SelectUserCheckAsync(string user, string key, CancellationToken ct = default)
@@ -2603,7 +2625,7 @@ namespace SurveyonApi.Repositories
             return result;
         }
 
-        public async Task<(bool success, string? newTopYn)> UpdateProjectTopYnAsync(string projectnum, string userId, string? topyn = null, CancellationToken ct = default)
+        public async Task<(bool success, string? newTopYn)> UpdateProjectTopYnAsync(string projectnum, string userId, string? topyn = null, bool isMaster = false, CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(projectnum) || string.IsNullOrWhiteSpace(userId))
             {
@@ -2656,15 +2678,19 @@ namespace SurveyonApi.Repositories
             else
             {
                 // 사용자 레코드가 아직 없는 경우 project_enter 정보 기반 생성
+                string defaultGroup = isMaster ? "관리자(관리,읽기,쓰기)" : "일반";
+                string defaultPosition = isMaster ? "관리자" : "일반";
                 string insertSql = @"
                     INSERT INTO public.pro_permission (projectpof, projectnum, projectname, userid, username, usergroup, position, register_date, topyn)
-                    SELECT projectpof, projectnum, projectname, @user, @user, '일반', '일반', TO_CHAR(NOW(), 'YYYY-MM-DD HH24:MI:SS'), @topyn
+                    SELECT projectpof, projectnum, projectname, @user, @user, @defaultGroup, @defaultPosition, TO_CHAR(NOW(), 'YYYY-MM-DD HH24:MI:SS'), @topyn
                     FROM public.project_enter
                     WHERE projectnum = @pn
                     LIMIT 1";
                 var insertParams = new List<NpgsqlParameter>
                 {
                     new NpgsqlParameter("@user", cleanUser),
+                    new NpgsqlParameter("@defaultGroup", defaultGroup),
+                    new NpgsqlParameter("@defaultPosition", defaultPosition),
                     new NpgsqlParameter("@topyn", (object?)targetTopYn ?? DBNull.Value),
                     new NpgsqlParameter("@pn", cleanPn)
                 };

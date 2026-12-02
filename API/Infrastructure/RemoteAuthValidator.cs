@@ -78,6 +78,9 @@ namespace SurveyonApi.Infrastructure
                 string.Equals(internalKey, _opt.InternalKey, StringComparison.Ordinal))
             {
                 httpContext.Items["UserId"] = "SYSTEM";
+                httpContext.Items["GroupCode"] = "";
+                httpContext.Items["GroupPosition"] = "";
+                httpContext.Items["IsMasterAccount"] = false;
                 return new AuthCheckOutcome(true, StatusCodes.Status200OK, "777", "InternalKey OK", "SYSTEM");
             }
 
@@ -104,7 +107,8 @@ namespace SurveyonApi.Infrastructure
             string cacheKey = $"AUTH_OK_{token}_{clientIp}";
             if (_cache.TryGetValue(cacheKey, out CachedAuthEntry? cached) && cached != null)
             {
-                if (!_opt.AllowCustomerGroup && IsCustomerGroup(cached.GroupCode))
+                bool cachedIsMaster = IsMasterAccount(cached.UserId, cached.GroupCode);
+                if (!cachedIsMaster && !_opt.AllowCustomerGroup && IsCustomerGroup(cached.GroupCode))
                 {
                     _logger.LogWarning("AuthCheck blocked customer group (cached): UserId={UserId} GroupCode={GroupCode} Path={Path}",
                         cached.UserId, cached.GroupCode, path);
@@ -114,6 +118,7 @@ namespace SurveyonApi.Infrastructure
                 httpContext.Items["UserId"] = cached.UserId;
                 httpContext.Items["GroupCode"] = cached.GroupCode;
                 httpContext.Items["GroupPosition"] = cached.GroupPosition;
+                httpContext.Items["IsMasterAccount"] = cachedIsMaster;
                 return new AuthCheckOutcome(true, StatusCodes.Status200OK, "777", "Cached OK", cached.UserId, cached.GroupCode, cached.GroupPosition);
             }
 
@@ -185,9 +190,10 @@ namespace SurveyonApi.Infrastructure
                     : (userIdFromBody ?? "");
                 string groupCode = resModel.Resultjson.GroupCode ?? "";
                 string groupPosition = resModel.Resultjson.GroupPosition ?? "";
+                bool isMaster = IsMasterAccount(resolvedUserId, groupCode);
 
-                // 6. 고객 계정(groupCode가 "99999999"로 시작) 전면 차단 (AllowCustomerGroup == false)
-                if (!_opt.AllowCustomerGroup && IsCustomerGroup(groupCode))
+                // 6. 고객 계정(groupCode가 "99999999"로 시작) 전면 차단 (마스터 계정 onmaster / 12345678 은 항상 통과)
+                if (!isMaster && !_opt.AllowCustomerGroup && IsCustomerGroup(groupCode))
                 {
                     _logger.LogWarning("AuthCheck blocked customer group: UserId={UserId} GroupCode={GroupCode} ClientIp={ClientIp} Path={Path}",
                         resolvedUserId, groupCode, clientIp, path);
@@ -197,6 +203,7 @@ namespace SurveyonApi.Infrastructure
                 httpContext.Items["UserId"] = resolvedUserId;
                 httpContext.Items["GroupCode"] = groupCode;
                 httpContext.Items["GroupPosition"] = groupPosition;
+                httpContext.Items["IsMasterAccount"] = isMaster;
 
                 _cache.Set(
                     cacheKey,
@@ -263,6 +270,10 @@ namespace SurveyonApi.Infrastructure
 
         private static bool IsCustomerGroup(string? groupCode)
             => !string.IsNullOrEmpty(groupCode) && groupCode.StartsWith("99999999", StringComparison.Ordinal);
+
+        public static bool IsMasterAccount(string? userId, string? groupCode)
+            => string.Equals(groupCode?.Trim(), "12345678", StringComparison.Ordinal) ||
+               string.Equals(userId?.Trim(), "onmaster", StringComparison.OrdinalIgnoreCase);
 
         private static string ExtractClientIp(HttpContext httpContext)
         {

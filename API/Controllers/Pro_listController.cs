@@ -737,7 +737,7 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
-            string user = req.user?.Trim() ?? "";
+            string user = ResolveEffectiveUser(req.user);
             string jsonLbPayload = req.data_lb?.ToString() ?? "";
             if (string.IsNullOrEmpty(jsonLbPayload)) return await ReturnError("701");
 
@@ -761,7 +761,7 @@ namespace SurveyonApi.Controllers
             }
 
             string pn = req?.projectnum ?? Request.Form["projectnum"].FirstOrDefault() ?? Request.Form["pn"].FirstOrDefault() ?? "";
-            string userVal = req?.user ?? Request.Form["user"].FirstOrDefault() ?? "";
+            string userVal = ResolveEffectiveUser(req?.user ?? Request.Form["user"].FirstOrDefault());
 
             if (file == null || file.Length == 0 || string.IsNullOrWhiteSpace(pn))
             {

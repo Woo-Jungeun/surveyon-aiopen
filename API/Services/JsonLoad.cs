@@ -18,9 +18,11 @@ namespace SurveyonApi.Services
             _postgreLib = postgreLib;
         }
 
-        public async Task<object> SelectProListInfoAsync(string user, string sqltext, CancellationToken ct = default)
+        public async Task<object> SelectProListInfoAsync(string user, string sqltext, CancellationToken ct = default, bool isMaster = false)
         {
-            DataTable select_pro_enter_page_data = await _mainRepository.select_project_enter_async(sqltext, 1, ct: ct);
+            DataTable select_pro_enter_page_data = isMaster
+                ? await _mainRepository.select_project_enter_async("", 4, ct: ct)
+                : await _mainRepository.select_project_enter_async(sqltext, 1, ct: ct);
             
             JArray listinfo = new JArray();
             if (select_pro_enter_page_data.Rows.Count > 0)
@@ -82,6 +84,14 @@ namespace SurveyonApi.Services
                         usergroup = ugInfo.usergroup;
                         groupposition = ugInfo.position;
                         topyn = string.Equals(ugInfo.topyn, "y", StringComparison.OrdinalIgnoreCase) ? "y" : null;
+                    }
+                    if (isMaster)
+                    {
+                        usergroup = "관리자(관리,읽기,쓰기)";
+                        if (string.IsNullOrEmpty(groupposition))
+                        {
+                            groupposition = "관리자";
+                        }
                     }
 
                     // 프로젝트 상세 상태 및 정보 (Bulk 상태 Map)

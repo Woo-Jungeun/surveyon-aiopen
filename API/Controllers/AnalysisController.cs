@@ -669,30 +669,24 @@ namespace SurveyonApi.Controllers
             return (null, pn, qnum, EffectiveUser(req));
         }
 
-        /// <summary>요청 user와 토큰 사용자 일치 확인 (내부키 호출은 본문 user 사용)</summary>
+        /// <summary>요청 user와 토큰 사용자 일치 확인 (IDOR 방어: 토큰 검증 UserId 1순위 신뢰)</summary>
         private async Task<IActionResult?> ValidateUser(AnalysisRequest req)
         {
-            string tokenUser = HttpContext.Items["UserId"]?.ToString() ?? "";
-            string bodyUser = req.user?.Trim() ?? "";
-            _logger.LogInformation("[ValidateUser] tokenUser='{TokenUser}', bodyUser='{BodyUser}'", tokenUser, bodyUser);
+            string effectiveUser = ResolveEffectiveUser(req.user);
+            _logger.LogInformation("[ValidateUser] tokenUser='{TokenUser}', bodyUser='{BodyUser}', effectiveUser='{EffectiveUser}'",
+                AuthenticatedUserId, req.user?.Trim() ?? "", effectiveUser);
 
-            if (tokenUser == "" && bodyUser == "")
+            if (string.IsNullOrEmpty(effectiveUser))
             {
                 _logger.LogWarning("[ValidateUser] Both tokenUser and bodyUser are empty!");
                 return await ReturnError("701");
             }
-            if (tokenUser != "" && tokenUser != "SYSTEM")
-            {
-                // 인증 토큰에 의해 식별된 사용자를 우선하여 본문 user와 동기화
-                req.user = tokenUser;
-            }
+
+            req.user = effectiveUser;
             return null;
         }
 
         private string EffectiveUser(AnalysisRequest req)
-        {
-            string tokenUser = HttpContext.Items["UserId"]?.ToString() ?? "";
-            return (tokenUser != "" && tokenUser != "SYSTEM") ? tokenUser : (req.user?.Trim() ?? "");
-        }
+            => ResolveEffectiveUser(req.user);
     }
 }
