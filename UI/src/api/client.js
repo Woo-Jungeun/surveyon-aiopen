@@ -3,8 +3,8 @@ export const API_BASE = (typeof __API_BASE__ !== 'undefined')
   ? __API_BASE__
   : (import.meta.env.VITE_API_BASE ?? (import.meta.env.MODE === 'production' ? '/APIs/o' : '/APIs/o'));
 
-// appsettings.json 기반 InternalAuth 및 AES256 기본 키 정보
-export const INTERNAL_KEY = 'cGZeWyxlli5N4FRSwMAsbbRoNzJEhFkocore';
+// 내부 키는 환경변수로만 주입 (브라우저 번들에 S2S 시크릿 하드코딩 금지)
+export const INTERNAL_KEY = import.meta.env.VITE_INTERNAL_KEY || '';
 export const AES_KEY = 'cGZeWyxlli5N4FRSwMAsbbRoNzJEhFko';
 export const AES_IV  = 'cGZeWyxlli5N4FRS';
 
@@ -18,7 +18,7 @@ export async function apiRequest(endpoint, body = {}, customHeaders = {}, option
     'Content-Type': 'application/json',
     'X-Auth-Token': token,
     'Authorization': token ? `Bearer ${token}` : '',
-    'X-Internal-Key': INTERNAL_KEY,
+    ...(INTERNAL_KEY ? { 'X-Internal-Key': INTERNAL_KEY } : {}),
     ...restHeaders
   };
 

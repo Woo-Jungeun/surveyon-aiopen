@@ -362,7 +362,7 @@ export default function ProListPage({ userInfo, selectedPn, selectedProjectName,
             'Content-Type': 'application/json',
             'X-Auth-Token': token,
             'Authorization': token ? `Bearer ${token}` : '',
-            'X-Internal-Key': INTERNAL_KEY || 'cGZeWyxlli5N4FRSwMAsbbRoNzJEhFkocore'
+            ...(INTERNAL_KEY ? { 'X-Internal-Key': INTERNAL_KEY } : {})
           },
           body: JSON.stringify({ projectnum })
         });

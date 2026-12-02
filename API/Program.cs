@@ -38,12 +38,13 @@ builder.Services.AddControllers(options =>
 // ── AuthCore 원격 토큰 검증 및 IMemoryCache 등록 ──
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth"));
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<IRemoteAuthValidator, RemoteAuthValidator>();
 builder.Services.AddHttpClient("AuthCore", (sp, client) =>
 {
     var authOpts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<AuthOptions>>().Value;
     var baseUrl = !string.IsNullOrWhiteSpace(authOpts.AuthCoreBaseUrl)
         ? authOpts.AuthCoreBaseUrl
-        : "https://stest.hrc.kr/APIs/o/";
+        : "https://stest.hrc.kr/APIs/p/";
     if (!baseUrl.EndsWith("/")) baseUrl += "/";
     client.BaseAddress = new Uri(baseUrl);
     client.Timeout = TimeSpan.FromSeconds(15);
