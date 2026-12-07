@@ -1318,6 +1318,8 @@ namespace SurveyonApi.Repositories
             try
             {
                 string datetime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                string safeQuestionFin = question_fin ?? "";
+                if (safeQuestionFin.Length > 255) safeQuestionFin = safeQuestionFin.Substring(0, 255);
 
                 var parameters = new List<NpgsqlParameter>();
                 parameters.Add(new NpgsqlParameter("@projectnum", projectnum));
@@ -1326,7 +1328,7 @@ namespace SurveyonApi.Repositories
                 parameters.Add(new NpgsqlParameter("@model", model));
                 parameters.Add(new NpgsqlParameter("@qnum", qnum));
                 parameters.Add(new NpgsqlParameter("@qnum_text", qnum_text));
-                parameters.Add(new NpgsqlParameter("@question_fin", question_fin));
+                parameters.Add(new NpgsqlParameter("@question_fin", safeQuestionFin));
                 parameters.Add(new NpgsqlParameter("@question_origin", question_origin));
                 parameters.Add(new NpgsqlParameter("@user", user));
                 parameters.Add(new NpgsqlParameter("@use_name", use_name));
@@ -1414,44 +1416,84 @@ namespace SurveyonApi.Repositories
                 await using var conn = new NpgsqlConnection(connStr);
                 await conn.OpenAsync(ct);
 
+                bool allSucceeded = true;
                 foreach (var chunk in items.Chunk(10))
                 {
-                    await using var batch = new NpgsqlBatch(conn);
-                    batch.Timeout = 300;
-                    foreach (var item in chunk)
+                    try
                     {
-                        string finalMergePn = string.IsNullOrEmpty(item.MergePn) ? item.Projectnum : item.MergePn;
-                        string finalMergeQnum = string.IsNullOrEmpty(item.MergeQnum) ? item.QnumText : item.MergeQnum;
-                        var bcmd = new NpgsqlBatchCommand(sql);
-                        bcmd.Parameters.AddWithValue("@projectnum", item.Projectnum);
-                        bcmd.Parameters.AddWithValue("@projectname", item.Projectname);
-                        bcmd.Parameters.AddWithValue("@projectpof", item.Projectpof);
-                        bcmd.Parameters.AddWithValue("@model", item.Model);
-                        bcmd.Parameters.AddWithValue("@qnum", item.Qnum);
-                        bcmd.Parameters.AddWithValue("@qnum_text", item.QnumText);
-                        bcmd.Parameters.AddWithValue("@question_fin", item.QuestionFin);
-                        bcmd.Parameters.AddWithValue("@question_origin", item.QuestionOrigin);
-                        bcmd.Parameters.AddWithValue("@user", item.User);
-                        bcmd.Parameters.AddWithValue("@use_name", item.UseName);
-                        bcmd.Parameters.AddWithValue("@load_fin", item.LoadFin);
-                        bcmd.Parameters.AddWithValue("@register_date", datetime);
-                        bcmd.Parameters.AddWithValue("@answer", item.Answer);
-                        bcmd.Parameters.AddWithValue("@servername", item.Servername);
-                        bcmd.Parameters.AddWithValue("@mapid", item.Mapid);
-                        bcmd.Parameters.AddWithValue("@merge_pn", finalMergePn);
-                        bcmd.Parameters.AddWithValue("@merge_qnum", finalMergeQnum);
-                        batch.BatchCommands.Add(bcmd);
-                    }
+                        await using var batch = new NpgsqlBatch(conn);
+                        batch.Timeout = 300;
+                        foreach (var item in chunk)
+                        {
+                            batch.BatchCommands.Add(BuildProjectListUpsertCommand(sql, item, datetime));
+                        }
 
-                    await batch.ExecuteNonQueryAsync(ct);
+                        await batch.ExecuteNonQueryAsync(ct);
+                    }
+                    catch (Exception chunkEx)
+                    {
+                        Console.WriteLine($"[ProjectListInsertBatchAsync CHUNK ERROR] {chunkEx.Message} -> 단건 Fallback 저장 시도");
+                        foreach (var item in chunk)
+                        {
+                            try
+                            {
+                                await using var singleBatch = new NpgsqlBatch(conn);
+                                singleBatch.Timeout = 300;
+                                singleBatch.BatchCommands.Add(BuildProjectListUpsertCommand(sql, item, datetime));
+                                await singleBatch.ExecuteNonQueryAsync(ct);
+                            }
+                            catch (Exception itemEx)
+                            {
+                                allSucceeded = false;
+                                Console.WriteLine($"[ProjectListInsertBatchAsync ITEM ERROR] pn={item.Projectnum}, qnum={item.Qnum}, qnum_text_len={item.QnumText?.Length ?? 0}: {itemEx.Message}");
+                            }
+                        }
+                    }
                 }
-                return true;
+                return allSucceeded;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[ProjectListInsertBatchAsync ERROR] {ex.Message}\n{ex.StackTrace}");
                 return false;
             }
+        }
+
+        private static NpgsqlBatchCommand BuildProjectListUpsertCommand(string sql, ProjectListInsertItem item, string datetime)
+        {
+            string safeQnumText = item.QnumText ?? "";
+            if (safeQnumText.Length > 100) safeQnumText = safeQnumText.Substring(0, 100);
+
+            // project_list.question_fin은 varchar(255)이므로 255자 초과 시 절단 (question_origin은 text로 원문 보존)
+            string safeQuestionFin = item.QuestionFin ?? "";
+            if (safeQuestionFin.Length > 255) safeQuestionFin = safeQuestionFin.Substring(0, 255);
+
+            string finalMergePn = string.IsNullOrEmpty(item.MergePn) ? (item.Projectnum ?? "") : item.MergePn;
+            string finalMergeQnum = string.IsNullOrEmpty(item.MergeQnum) ? safeQnumText : item.MergeQnum;
+            if (finalMergeQnum.Length > 100) finalMergeQnum = finalMergeQnum.Substring(0, 100);
+
+            // PostgreSQL jsonb는 \u0000 (NULL 문자)를 허용하지 않으므로 제거
+            string safeAnswer = (item.Answer ?? "{}").Replace("\\u0000", "").Replace("\0", "");
+
+            var bcmd = new NpgsqlBatchCommand(sql);
+            bcmd.Parameters.AddWithValue("@projectnum", item.Projectnum ?? "");
+            bcmd.Parameters.AddWithValue("@projectname", item.Projectname ?? "");
+            bcmd.Parameters.AddWithValue("@projectpof", item.Projectpof ?? "");
+            bcmd.Parameters.AddWithValue("@model", item.Model ?? "");
+            bcmd.Parameters.AddWithValue("@qnum", item.Qnum ?? "");
+            bcmd.Parameters.AddWithValue("@qnum_text", safeQnumText);
+            bcmd.Parameters.AddWithValue("@question_fin", safeQuestionFin);
+            bcmd.Parameters.AddWithValue("@question_origin", item.QuestionOrigin ?? "");
+            bcmd.Parameters.AddWithValue("@user", item.User ?? "");
+            bcmd.Parameters.AddWithValue("@use_name", item.UseName ?? "");
+            bcmd.Parameters.AddWithValue("@load_fin", item.LoadFin ?? "");
+            bcmd.Parameters.AddWithValue("@register_date", datetime);
+            bcmd.Parameters.AddWithValue("@answer", safeAnswer);
+            bcmd.Parameters.AddWithValue("@servername", item.Servername ?? "");
+            bcmd.Parameters.AddWithValue("@mapid", item.Mapid);
+            bcmd.Parameters.AddWithValue("@merge_pn", finalMergePn);
+            bcmd.Parameters.AddWithValue("@merge_qnum", finalMergeQnum);
+            return bcmd;
         }
 
         public async Task<bool> DeleteProjectListQuestionsAsync(string projectnum, List<string>? qnums, List<int>? ids, CancellationToken ct = default)
@@ -2059,9 +2101,11 @@ namespace SurveyonApi.Repositories
                 }
                 else
                 {
-                    // 점(.) 패턴이 없는 경우 (예: "종료시간", "특이사항")
-                    // SPSS 변수명 또는 정제된 라벨을 문항번호로 활용하여 무의미한 dummy 생성 방지
-                    qnum_text = !string.IsNullOrEmpty(cleanQuestionOrigin) ? cleanQuestionOrigin : qnum_temp;
+                    // 점(.) 패턴이 없는 경우: 짧은 라벨(예: "종료시간", "특이사항")만 문항번호로 활용하고,
+                    // 긴 안내문/문장(30자 초과)은 VARCHAR 컬럼 길이 초과 방지를 위해 변수명(qnum_temp) 사용
+                    qnum_text = (!string.IsNullOrEmpty(cleanQuestionOrigin) && cleanQuestionOrigin.Length <= 30)
+                        ? cleanQuestionOrigin
+                        : qnum_temp;
                     question_fin = cleanQuestionOrigin;
                 }
 
@@ -2259,9 +2303,14 @@ namespace SurveyonApi.Repositories
             {
                 await InsertUpdatePnLbBatchAsync(pnLbBatchList, ct);
             }
+            bool batchSaved = true;
             if (projectListBatchList.Count > 0)
             {
-                await ProjectListInsertBatchAsync(projectListBatchList, ct);
+                batchSaved = await ProjectListInsertBatchAsync(projectListBatchList, ct);
+                if (!batchSaved)
+                {
+                    Console.WriteLine($"[InsertOpenDataAsync WARNING] 일부 또는 전체 project_list 저장 실패: pn={projectnum}, count={projectListBatchList.Count}");
+                }
             }
 
             // [7-2단계] surveyon_variables 원본 맵 순서 기반 project_list.mapid 일괄 재색인 및 동기화 (1..N)

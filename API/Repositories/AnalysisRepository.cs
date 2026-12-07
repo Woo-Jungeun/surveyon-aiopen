@@ -285,14 +285,18 @@ namespace SurveyonApi.Repositories
 
         public async Task<int> SaveOptionJsonAsync(string pn, string qnum, string optionJson, string? questionFin, CancellationToken ct = default)
         {
-            string sql = string.IsNullOrEmpty(questionFin)
+            string? safeQuestionFin = questionFin != null && questionFin.Length > 255
+                ? questionFin.Substring(0, 255)
+                : questionFin;
+
+            string sql = string.IsNullOrEmpty(safeQuestionFin)
                 ? @"UPDATE public.project_list
                     SET option_json = @optionJson::jsonb
                     WHERE (merge_pn = @pn OR projectnum = @pn) AND (merge_qnum = @qnum OR qnum = @qnum) AND useyn = '분석'"
                 : @"UPDATE public.project_list
                     SET option_json = @optionJson::jsonb, question_fin = @questionFin
                     WHERE (merge_pn = @pn OR projectnum = @pn) AND (merge_qnum = @qnum OR qnum = @qnum) AND useyn = '분석'";
-            return await _db.ExecuteAsync(sql, new { pn, qnum, optionJson, questionFin }, HOpen, ct);
+            return await _db.ExecuteAsync(sql, new { pn, qnum, optionJson, questionFin = safeQuestionFin }, HOpen, ct);
         }
 
         public async Task<int> SaveOptionJsonFullAsync(
@@ -309,6 +313,9 @@ namespace SurveyonApi.Repositories
         {
             string datetime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
             int qidVal = qid ?? -1;
+            string safeQuestionFin = questionFin != null && questionFin.Length > 255
+                ? questionFin.Substring(0, 255)
+                : (questionFin ?? "");
 
             const string sql = @"UPDATE public.project_list
                                  SET option_json = @optionJson::jsonb,
@@ -329,7 +336,7 @@ namespace SurveyonApi.Repositories
                 pn,
                 qnum,
                 optionJson,
-                questionFin,
+                questionFin = safeQuestionFin,
                 listapikey,
                 datetime,
                 user,
@@ -356,7 +363,7 @@ namespace SurveyonApi.Repositories
                     pn,
                     qnum,
                     optionJson,
-                    questionFin,
+                    questionFin = safeQuestionFin,
                     listapikey,
                     datetime,
                     user,
