@@ -2140,6 +2140,10 @@ namespace SurveyonApi.Repositories
                             string answer_temp = SecureReplace.SanitizePrompt(openval);
                             string answer_fin = CleanAnswerRegex.Replace(answer_temp, "")
                                                                 .Replace("CanDK", "").ToLower();
+                            if (openval.Length >= 1 && answer_fin.Length == 0)
+                            {
+                                answer_fin = " ";
+                            }
 
                             JObject newItem = new JObject
                             {
@@ -5261,13 +5265,16 @@ namespace SurveyonApi.Repositories
                                     string fixed_key = item["fixed_key"]?.ToString() ?? "";
                                     if (string.IsNullOrWhiteSpace(fixed_key)) continue;
 
-                                    string ansOrig = item["answer_origin"]?.ToString().Trim() ?? "";
-                                    string ansFin = item["answer_fin"]?.ToString().Trim() ?? "";
-                                    string ans = item["answer"]?.ToString().Trim() ?? "";
+                                    string rawAnsOrig = item["answer_origin"]?.ToString() ?? "";
+                                    string rawAnsFin = item["answer_fin"]?.ToString() ?? "";
+                                    string rawAns = item["answer"]?.ToString() ?? "";
+                                    string ansOrig = (rawAnsOrig.Length >= 1 && rawAnsOrig.Trim().Length == 0) ? " " : rawAnsOrig.Trim();
+                                    string ansFin = (rawAnsFin.Length >= 1 && rawAnsFin.Trim().Length == 0) ? " " : rawAnsFin.Trim();
+                                    string ans = (rawAns.Length >= 1 && rawAns.Trim().Length == 0) ? " " : rawAns.Trim();
 
-                                    if (!string.IsNullOrWhiteSpace(ansOrig) && !keyToudpateanswer.ContainsKey(ansOrig)) keyToudpateanswer[ansOrig] = fixed_key;
-                                    if (!string.IsNullOrWhiteSpace(ansFin) && !keyToudpateanswer.ContainsKey(ansFin)) keyToudpateanswer[ansFin] = fixed_key;
-                                    if (!string.IsNullOrWhiteSpace(ans) && !keyToudpateanswer.ContainsKey(ans)) keyToudpateanswer[ans] = fixed_key;
+                                    if (!string.IsNullOrEmpty(ansOrig) && !keyToudpateanswer.ContainsKey(ansOrig)) keyToudpateanswer[ansOrig] = fixed_key;
+                                    if (!string.IsNullOrEmpty(ansFin) && !keyToudpateanswer.ContainsKey(ansFin)) keyToudpateanswer[ansFin] = fixed_key;
+                                    if (!string.IsNullOrEmpty(ans) && !keyToudpateanswer.ContainsKey(ans)) keyToudpateanswer[ans] = fixed_key;
                                 }
                             }
                         }
@@ -5337,9 +5344,12 @@ namespace SurveyonApi.Repositories
                             {
                                 foreach (JObject item in answerItems)
                                 {
-                                    string ans_orig = item["answer_origin"]?.ToString().Trim() ?? "";
-                                    string ans_fin = item["answer_fin"]?.ToString().Trim() ?? "";
-                                    string ans = item["answer"]?.ToString().Trim() ?? "";
+                                    string rawAnsOrig = item["answer_origin"]?.ToString() ?? "";
+                                    string rawAnsFin = item["answer_fin"]?.ToString() ?? "";
+                                    string rawAns = item["answer"]?.ToString() ?? "";
+                                    string ans_orig = (rawAnsOrig.Length >= 1 && rawAnsOrig.Trim().Length == 0) ? " " : rawAnsOrig.Trim();
+                                    string ans_fin = (rawAnsFin.Length >= 1 && rawAnsFin.Trim().Length == 0) ? " " : rawAnsFin.Trim();
+                                    string ans = (rawAns.Length >= 1 && rawAns.Trim().Length == 0) ? " " : rawAns.Trim();
                                     string pid = item["pid"]?.ToString() ?? "";
                                     if (string.IsNullOrWhiteSpace(pid)) continue;
 
@@ -5348,11 +5358,11 @@ namespace SurveyonApi.Repositories
 
                                     // 다중 Fallback 매칭 (answer_origin -> answer_fin -> answer)
                                     string? fixed_key = null;
-                                    if (!string.IsNullOrWhiteSpace(ans_orig) && keyToudpateanswer.TryGetValue(ans_orig, out var fk1))
+                                    if (!string.IsNullOrEmpty(ans_orig) && keyToudpateanswer.TryGetValue(ans_orig, out var fk1))
                                         fixed_key = fk1;
-                                    else if (!string.IsNullOrWhiteSpace(ans_fin) && keyToudpateanswer.TryGetValue(ans_fin, out var fk2))
+                                    else if (!string.IsNullOrEmpty(ans_fin) && keyToudpateanswer.TryGetValue(ans_fin, out var fk2))
                                         fixed_key = fk2;
-                                    else if (!string.IsNullOrWhiteSpace(ans) && keyToudpateanswer.TryGetValue(ans, out var fk3))
+                                    else if (!string.IsNullOrEmpty(ans) && keyToudpateanswer.TryGetValue(ans, out var fk3))
                                         fixed_key = fk3;
 
                                     if (string.IsNullOrWhiteSpace(fixed_key)) continue;

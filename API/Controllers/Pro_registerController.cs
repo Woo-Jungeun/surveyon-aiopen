@@ -578,7 +578,7 @@ namespace SurveyonApi.Controllers
                         ).Trim();
 
                         string fin = Regex.Replace(origin, @"[^\p{L}\p{N}\s.,!?@#$%^&*()\[\]{}\-_=+~`|:;""'<>\\\/]", "").Replace("CanDK", "").ToLower();
-                        if (string.IsNullOrEmpty(fin)) fin = "none";
+                        if (origin.Length >= 1 && fin.Length == 0) fin = " ";
 
                         JObject newItem = new JObject
                         {

@@ -220,13 +220,13 @@ namespace SurveyonApi.Services
             // 기존 answer 집합 및 answer -> fixed_key 맵, 그리고 기존 번역 결과(fixed_key -> 기존 JObject) 보존 맵 생성
             var oldAnswerFinSet = new HashSet<string>(
                 oldArray.OfType<JObject>()
-                        .Where(o => !string.IsNullOrWhiteSpace(o["answer"]?.ToString()))
+                        .Where(o => !string.IsNullOrEmpty(o["answer"]?.ToString()))
                         .Select(o => o["answer"]!.ToString()),
                 StringComparer.Ordinal
             );
 
             var answerToFixedKey = oldArray.OfType<JObject>()
-                .Where(o => !string.IsNullOrWhiteSpace(o["answer"]?.ToString()))
+                .Where(o => !string.IsNullOrEmpty(o["answer"]?.ToString()))
                 .Select(o => new
                 {
                     answer = o["answer"]!.ToString(),
@@ -292,6 +292,10 @@ namespace SurveyonApi.Services
                 {
                     string answerFin = item["answer_fin"]?.ToString() ?? item["answer_origin"]?.ToString() ?? item["answer"]?.ToString() ?? "";
                     string answerOrigin = item["answer_origin"]?.ToString() ?? item["answer_fin"]?.ToString() ?? item["answer"]?.ToString() ?? "";
+                    if (answerOrigin.Length >= 1 && answerFin.Length == 0)
+                    {
+                        answerFin = " ";
+                    }
                     string pid = item["pid"]?.ToString() ?? "";
 
                     List<string>? results = null;
@@ -371,7 +375,7 @@ namespace SurveyonApi.Services
                         if (oldRowByFixedKey.TryGetValue(fixedKey, out var existingOldObj))
                         {
                             string? oldTranslated = existingOldObj["answer_fin"]?.ToString();
-                            if (!string.IsNullOrWhiteSpace(oldTranslated))
+                            if (!string.IsNullOrEmpty(oldTranslated))
                             {
                                 obj["answer_fin"] = oldTranslated;
                             }

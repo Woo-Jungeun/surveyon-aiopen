@@ -279,7 +279,7 @@ namespace SurveyonApi.Services
             foreach (var row in ParseArray(pnIn.origin_items).OfType<JObject>())
             {
                 string? answerOrigin = Str(row, "answer_origin");
-                string? answer = Str(row, "answer_fin") ?? Str(row, "answer") ?? answerOrigin;
+                string? answer = StrPreserveSingleSpace(row, "answer_fin") ?? StrPreserveSingleSpace(row, "answer") ?? answerOrigin;
                 string? transDate = Str(row, "trans_date") ?? "";
                 string? fixedKey = Str(row, "fixed_key");
                 string fk = fixedKey ?? "";
@@ -396,8 +396,24 @@ namespace SurveyonApi.Services
                 foreach (var row in ParseArray(pnIn.origin_items).OfType<JObject>())
                 {
                     string origin = Str(row, "answer_origin")?.ToLower() ?? "";
-                    keyToAnswer[origin] = Str(row, "fixed_key");
-                    keyToAnswerFin[origin] = Str(row, "answer_fin");
+                    string? fkVal = Str(row, "fixed_key");
+                    string? finVal = StrPreserveSingleSpace(row, "answer_fin");
+                    string? ansVal = StrPreserveSingleSpace(row, "answer");
+                    if (!string.IsNullOrEmpty(origin))
+                    {
+                        keyToAnswer[origin] = fkVal;
+                        keyToAnswerFin[origin] = finVal;
+                    }
+                    if (!string.IsNullOrEmpty(finVal) && !keyToAnswer.ContainsKey(finVal))
+                    {
+                        keyToAnswer[finVal] = fkVal;
+                        keyToAnswerFin[finVal] = finVal;
+                    }
+                    if (!string.IsNullOrEmpty(ansVal) && !keyToAnswer.ContainsKey(ansVal))
+                    {
+                        keyToAnswer[ansVal] = fkVal;
+                        keyToAnswerFin[ansVal] = finVal ?? ansVal;
+                    }
                 }
             }
 
@@ -420,9 +436,15 @@ namespace SurveyonApi.Services
                 foreach (var item in ParseArray(src.origin_items).OfType<JObject>())
                 {
                     string answerOrigin = item["answer_origin"]?.ToString().TrimEnd().ToLower() ?? "";
+                    string rawSrcFin = item["answer_fin"]?.ToString() ?? "";
+                    string srcAnswerFin = (rawSrcFin.Length >= 1 && rawSrcFin.TrimEnd().Length == 0) ? " " : rawSrcFin.TrimEnd().ToLower();
                     string pid = item["pid"]?.ToString() ?? "";
-                    string fixedKey = keyToAnswer.TryGetValue(answerOrigin, out var fkv) ? (fkv ?? "") : "";
-                    string? answerfin = keyToAnswerFin.TryGetValue(answerOrigin, out var af) ? af : "";
+                    string fixedKey = keyToAnswer.TryGetValue(answerOrigin, out var fkv)
+                        ? (fkv ?? "")
+                        : (keyToAnswer.TryGetValue(srcAnswerFin, out fkv) ? (fkv ?? "") : "");
+                    string? answerfin = keyToAnswerFin.TryGetValue(answerOrigin, out var af)
+                        ? af
+                        : (keyToAnswerFin.TryGetValue(srcAnswerFin, out af) ? af : (srcAnswerFin == " " ? " " : ""));
 
                     // 레거시와 동일: cid "1"이 없으면 사전을 새로 만들어 "1"="" 로 교체 (이후 행에도 영향)
                     if (!pidlv123code.TryGetValue(fixedKey, out var codeMap) || !codeMap.ContainsKey("1"))
@@ -598,6 +620,16 @@ namespace SurveyonApi.Services
 
         /// <summary>레거시 o["key"]?.ToString()?.TrimEnd() 와 동일</summary>
         private static string? Str(JObject o, string key) => o[key]?.ToString()?.TrimEnd();
+
+        /// <summary>공백 1칸(" ") 클리닝 응답(및 필터 머지 접두사 뒤 공백 1칸)은 보존하고, 일반 문자열의 우측 공백만 제거</summary>
+        private static string? StrPreserveSingleSpace(JObject o, string key)
+        {
+            string? raw = o[key]?.ToString();
+            if (raw == null) return null;
+            if (raw == " " || raw.EndsWith("_ ")) return raw;
+            string trimmed = raw.TrimEnd();
+            return (raw.Length >= 1 && trimmed.Length == 0) ? " " : trimmed;
+        }
 
         private static void Set(Dictionary<string, Dictionary<string, string?>> map, string fk, string cid, string? value)
         {
@@ -1956,8 +1988,8 @@ namespace SurveyonApi.Services
                 foreach (var row in ParseArray(pnIn.origin_items).OfType<JObject>())
                 {
                     string answerOrigin = Str(row, "answer_origin") ?? "";
-                    string answerRaw = Str(row, "answer") ?? "";
-                    string answerFin = Str(row, "answer_fin") ?? answerRaw;
+                    string answerRaw = StrPreserveSingleSpace(row, "answer") ?? "";
+                    string answerFin = StrPreserveSingleSpace(row, "answer_fin") ?? answerRaw;
                     string fixedKey = Str(row, "fixed_key") ?? "";
 
                     foreach (var cand in new[] { answerRaw, answerFin, answerOrigin })
@@ -2098,7 +2130,8 @@ namespace SurveyonApi.Services
                     {
                         try
                         {
-                            string itemAnswerFin = item["answer_fin"]?.ToString().TrimEnd() ?? "";
+                            string rawItemAnswerFin = item["answer_fin"]?.ToString() ?? "";
+                            string itemAnswerFin = (rawItemAnswerFin.Length >= 1 && rawItemAnswerFin.TrimEnd().Length == 0) ? " " : rawItemAnswerFin.TrimEnd();
                             string itemAnswerOrigin = item["answer_origin"]?.ToString().TrimEnd() ?? "";
                             string pid = item["pid"]?.ToString() ?? "";
 
@@ -2237,7 +2270,8 @@ namespace SurveyonApi.Services
                     {
                         try
                         {
-                            string itemAnswerFin = item["answer_fin"]?.ToString().TrimEnd() ?? "";
+                            string rawItemAnswerFin = item["answer_fin"]?.ToString() ?? "";
+                            string itemAnswerFin = (rawItemAnswerFin.Length >= 1 && rawItemAnswerFin.TrimEnd().Length == 0) ? " " : rawItemAnswerFin.TrimEnd();
                             string itemAnswerOrigin = item["answer_origin"]?.ToString().TrimEnd() ?? "";
                             string pid = item["pid"]?.ToString() ?? "";
 
@@ -2567,7 +2601,8 @@ namespace SurveyonApi.Services
                     string key = CellStr(colKey);
                     string cid = CellStr(colCid);
                     string answerOrigin = CellStr(colOrigin);
-                    string answerFin = CellStr(colFin);
+                    string rawFinCell = colFin >= 0 && colFin <= rMaxCol ? (respSheet.Cells[r, colFin].StringValue ?? "") : "";
+                    string answerFin = (rawFinCell.Length >= 1 && rawFinCell.Trim().Length == 0) ? " " : rawFinCell.Trim();
                     string lv3 = CellStr(colRespLv3);
                     string lv123code = CellStr(colRespCode);
                     string sentiment = CellStr(colSent);
@@ -2703,7 +2738,8 @@ namespace SurveyonApi.Services
                 {
                     string tagKey = (item["key"]?.ToString() ?? item["fixed_key"]?.ToString() ?? "").Trim();
                     string tagOrigin = (item["answer_origin"]?.ToString() ?? "").Trim();
-                    string tagFin = (item["answer_fin"]?.ToString() ?? "").Trim();
+                    string rawTagFin = item["answer_fin"]?.ToString() ?? "";
+                    string tagFin = (rawTagFin.Length >= 1 && rawTagFin.Trim().Length == 0) ? " " : rawTagFin.Trim();
                     string tagLv3 = CleanText(item["lv3"]?.ToString());
                     string tagCode = (item["lv123code"]?.ToString() ?? "").Trim();
                     string tagSentiment = (item["sentiment"]?.ToString() ?? "").Trim();
