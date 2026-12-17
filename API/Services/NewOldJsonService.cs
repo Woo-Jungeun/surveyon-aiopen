@@ -297,7 +297,7 @@ namespace SurveyonApi.Services
                 {
                     string answerFin = item["answer_fin"]?.ToString() ?? item["answer_origin"]?.ToString() ?? item["answer"]?.ToString() ?? "";
                     string answerOrigin = item["answer_origin"]?.ToString() ?? item["answer_fin"]?.ToString() ?? item["answer"]?.ToString() ?? "";
-                    if ( answerOrigin.Length >= 1 && answerFin.Length == 0)
+                    if (answerOrigin.Length >= 1 && string.IsNullOrWhiteSpace(answerFin))
                     {
                         answerFin = " ";
                     }

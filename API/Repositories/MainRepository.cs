@@ -2140,7 +2140,7 @@ namespace SurveyonApi.Repositories
                             string answer_temp = SecureReplace.SanitizePrompt(openval);
                             string answer_fin = CleanAnswerRegex.Replace(answer_temp, "")
                                                                 .Replace("CanDK", "").ToLower();
-                            if (openval.Length >= 1 && answer_fin.Length == 0)
+                            if (openval.Length >= 1 && string.IsNullOrWhiteSpace(answer_fin))
                             {
                                 answer_fin = " ";
                             }
@@ -5396,8 +5396,8 @@ namespace SurveyonApi.Repositories
                                     string rawAnsFin = item["answer_fin"]?.ToString() ?? "";
                                     string rawAns = item["answer"]?.ToString() ?? "";
                                     string ansOrig = (rawAnsOrig.Length >= 1 && rawAnsOrig.Trim().Length == 0) ? " " : rawAnsOrig.Trim();
-                                    string ansFin = (rawAnsFin.Length >= 1 && rawAnsFin.Trim().Length == 0) ? " " : rawAnsFin.Trim();
-                                    string ans = (rawAns.Length >= 1 && rawAns.Trim().Length == 0) ? " " : rawAns.Trim();
+                                    string ansFin = (rawAnsFin == " " || rawAnsFin.EndsWith("_ ")) ? rawAnsFin.TrimStart() : ((rawAnsFin.Length >= 1 && rawAnsFin.Trim().Length == 0) ? " " : rawAnsFin.Trim());
+                                    string ans = (rawAns == " " || rawAns.EndsWith("_ ")) ? rawAns.TrimStart() : ((rawAns.Length >= 1 && rawAns.Trim().Length == 0) ? " " : rawAns.Trim());
 
                                     if (!string.IsNullOrEmpty(ans)) answerToFixedKey[ans] = fixed_key;
                                     if (!string.IsNullOrEmpty(ansFin) && !answerFinToFixedKey.ContainsKey(ansFin)) answerFinToFixedKey[ansFin] = fixed_key;
