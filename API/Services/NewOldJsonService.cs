@@ -80,14 +80,15 @@ namespace SurveyonApi.Services
                 // 2. 전체 일괄 동기화 (qid, qnum 없을 때: N+1 쿼리 제거 및 NpgsqlBatch 일괄 적용)
                 if (string.IsNullOrWhiteSpace(qid) && string.IsNullOrWhiteSpace(qnum))
                 {
-                    string sqlPnInBulk = "SELECT qnum, answer_origin FROM public.pn_in WHERE projectnum = @pn";
+                    string sqlPnInBulk = "SELECT qnum, answer_origin, answerfixedkeypnqnum FROM public.pn_in WHERE projectnum = @pn";
                     DataTable dtPnInBulk = await _postgreLib.ExecuteQueryAsync(sqlPnInBulk, new List<NpgsqlParameter> { new NpgsqlParameter("@pn", cleanPn) }, "Postgres", ct);
-                    var pnInDict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var pnInDict = new Dictionary<string, (string ao, string fkMap)>(StringComparer.OrdinalIgnoreCase);
                     foreach (DataRow r in dtPnInBulk.Rows)
                     {
                         string qn = r["qnum"]?.ToString()?.Trim() ?? "";
                         string ao = r["answer_origin"]?.ToString()?.Trim() ?? "";
-                        if (!string.IsNullOrEmpty(qn)) pnInDict[qn] = ao;
+                        string fkMap = dtPnInBulk.Columns.Contains("answerfixedkeypnqnum") ? (r["answerfixedkeypnqnum"]?.ToString()?.Trim() ?? "") : "";
+                        if (!string.IsNullOrEmpty(qn)) pnInDict[qn] = (ao, fkMap);
                     }
 
                     string sqlListBulk = @"SELECT id, projectnum, servername, qnum, qnum_text, merge_pn, merge_qnum, answer_origin,
@@ -100,8 +101,9 @@ namespace SurveyonApi.Services
                     var batchUpserts = new List<PnInUpsertItem>();
                     foreach (var (mergePn, mergeQnum) in targetPairs)
                     {
-                        bool isExistingInPnIn = pnInDict.TryGetValue(mergeQnum, out var oldJsonStr);
-                        oldJsonStr ??= "";
+                        bool isExistingInPnIn = pnInDict.TryGetValue(mergeQnum, out var oldEntry);
+                        string oldJsonStr = isExistingInPnIn ? (oldEntry.ao ?? "") : "";
+                        string oldFkMapStr = isExistingInPnIn ? (oldEntry.fkMap ?? "") : "";
 
                         var matchingRows = dtListBulk.Rows.Cast<DataRow>().Where(row =>
                         {
@@ -117,7 +119,7 @@ namespace SurveyonApi.Services
                                     string.Equals(qn, mergeQnum, StringComparison.OrdinalIgnoreCase));
                         });
 
-                        var upsertItem = ComputeNewOldData(mergePn, mergeQnum, oldJsonStr, matchingRows, isPnInRowExisting: isExistingInPnIn);
+                        var upsertItem = ComputeNewOldData(mergePn, mergeQnum, oldJsonStr, matchingRows, isPnInRowExisting: isExistingInPnIn, oldFixedKeyMapJson: oldFkMapStr);
                         if (upsertItem != null)
                         {
                             batchUpserts.Add(upsertItem);
@@ -150,7 +152,7 @@ namespace SurveyonApi.Services
         private async Task ProcessSingleNewOldCheckAsync(string mergePn, string mergeQnum, string qid, CancellationToken ct)
         {
             // 1. 기존 pn_in 데이터 조회
-            string sqlPnIn = "SELECT answer_origin FROM public.pn_in WHERE projectnum = @pn AND qnum = @qnum LIMIT 1";
+            string sqlPnIn = "SELECT answer_origin, answerfixedkeypnqnum FROM public.pn_in WHERE projectnum = @pn AND qnum = @qnum LIMIT 1";
             var pnInParams = new List<NpgsqlParameter>
             {
                 new NpgsqlParameter("@pn", mergePn),
@@ -159,6 +161,9 @@ namespace SurveyonApi.Services
 
             DataTable dtPnIn = await _postgreLib.ExecuteQueryAsync(sqlPnIn, pnInParams, "Postgres", ct);
             string oldJsonStr = dtPnIn.Rows.Count > 0 ? (dtPnIn.Rows[0]["answer_origin"]?.ToString()?.Trim() ?? "") : "";
+            string oldFkMapStr = (dtPnIn.Rows.Count > 0 && dtPnIn.Columns.Contains("answerfixedkeypnqnum"))
+                ? (dtPnIn.Rows[0]["answerfixedkeypnqnum"]?.ToString()?.Trim() ?? "")
+                : "";
 
             // 2. project_list 레코드 조회
             string sqlList = @"SELECT id, projectnum, servername, qnum, qnum_text, merge_pn, merge_qnum, answer_origin,
@@ -175,7 +180,7 @@ namespace SurveyonApi.Services
 
             DataTable dtList = await _postgreLib.ExecuteQueryAsync(sqlList, listParams, "Postgres", ct);
 
-            var upsertItem = ComputeNewOldData(mergePn, mergeQnum, oldJsonStr, dtList.Rows.Cast<DataRow>(), isPnInRowExisting: dtPnIn.Rows.Count > 0);
+            var upsertItem = ComputeNewOldData(mergePn, mergeQnum, oldJsonStr, dtList.Rows.Cast<DataRow>(), isPnInRowExisting: dtPnIn.Rows.Count > 0, oldFixedKeyMapJson: oldFkMapStr);
             if (upsertItem != null)
             {
                 string sqlUpsertPnIn = @"
@@ -210,7 +215,7 @@ namespace SurveyonApi.Services
             }
         }
 
-        private PnInUpsertItem? ComputeNewOldData(string mergePn, string mergeQnum, string oldJsonStr, IEnumerable<DataRow> matchingRows, bool isPnInRowExisting = true)
+        private PnInUpsertItem? ComputeNewOldData(string mergePn, string mergeQnum, string oldJsonStr, IEnumerable<DataRow> matchingRows, bool isPnInRowExisting = true, string oldFixedKeyMapJson = "")
         {
             JObject oldData = string.IsNullOrEmpty(oldJsonStr) ? new JObject() : JObject.Parse(oldJsonStr);
             JArray oldArray = (oldData[mergeQnum] as JArray)
@@ -292,31 +297,14 @@ namespace SurveyonApi.Services
                 {
                     string answerFin = item["answer_fin"]?.ToString() ?? item["answer_origin"]?.ToString() ?? item["answer"]?.ToString() ?? "";
                     string answerOrigin = item["answer_origin"]?.ToString() ?? item["answer_fin"]?.ToString() ?? item["answer"]?.ToString() ?? "";
-                    if (answerOrigin.Length >= 1 && answerFin.Length == 0)
+                    if ( answerOrigin.Length >= 1 && answerFin.Length == 0)
                     {
                         answerFin = " ";
                     }
-                    string pid = item["pid"]?.ToString() ?? "";
+                    string pid = item["pid"]?.ToString()?.Trim() ?? "";
 
-                    List<string>? results = null;
-                    if (!string.IsNullOrEmpty(pid))
-                    {
-                        for (int i = 0; i < 5; i++)
-                        {
-                            var map = qnumJoinMaps[i];
-                            if (map != null && map.TryGetValue(pid, out string? value) && !string.IsNullOrEmpty(value))
-                            {
-                                results ??= new List<string>(5);
-                                results.Add(value);
-                            }
-                        }
-                    }
-
-                    if (results != null && results.Count > 0)
-                    {
-                        string qnumJoinAll = "[" + string.Join("|", results) + "]";
-                        answerFin = qnumJoinAll + "_" + answerFin;
-                    }
+                    var (prefixedFin, _) = BuildPidPrefixedAnswer(pid, answerFin, qnumJoinMaps);
+                    answerFin = prefixedFin;
 
                     var answerkeytemp = new JObject
                     {
@@ -352,8 +340,9 @@ namespace SurveyonApi.Services
 
             string oldHash = GetAnswerFinHash(oldAnswerFinSet);
             string newHash = GetAnswerFinHash(newAnswerFinSet);
+            bool pidMappingChanged = HasPidMappingChanged(oldFixedKeyMapJson, projectlistAnswerfinFixedkeyList);
 
-            if (oldHash != newHash || oldArray.Count == 0 || !isPnInRowExisting)
+            if (oldHash != newHash || pidMappingChanged || oldArray.Count == 0 || !isPnInRowExisting)
             {
                 // oldArray 중 신규에 존재하는 answer만 필터링
                 var filteredOldArray = oldArray
@@ -479,9 +468,9 @@ namespace SurveyonApi.Services
             }
         }
 
-        private static Dictionary<string, string> ParseQnumJoinMap(string? json)
+        public static Dictionary<string, string> ParseQnumJoinMap(string? json)
         {
-            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (string.IsNullOrWhiteSpace(json)) return map;
 
             try
@@ -497,7 +486,7 @@ namespace SurveyonApi.Services
 
                 foreach (JObject item in arr.OfType<JObject>())
                 {
-                    string? pid = item["pid"]?.ToString();
+                    string? pid = item["pid"]?.ToString()?.Trim();
                     if (string.IsNullOrEmpty(pid)) continue;
 
                     string val = item["qnumjoin_val"]?.ToString() ?? "";
@@ -512,6 +501,81 @@ namespace SurveyonApi.Services
             return map;
         }
 
+        public static Dictionary<string, string>[] ParseQnumJoinMaps(string? j1, string? j2, string? j3, string? j4, string? j5)
+        {
+            return new[]
+            {
+                ParseQnumJoinMap(j1),
+                ParseQnumJoinMap(j2),
+                ParseQnumJoinMap(j3),
+                ParseQnumJoinMap(j4),
+                ParseQnumJoinMap(j5)
+            };
+        }
+
+        public static (string effectiveAnswer, bool hasPrefix) BuildPidPrefixedAnswer(string? pid, string baseAnswer, Dictionary<string, string>[]? qnumJoinMaps)
+        {
+            string trimmedPid = pid?.Trim() ?? "";
+            if (string.IsNullOrEmpty(trimmedPid) || qnumJoinMaps == null || qnumJoinMaps.Length == 0)
+            {
+                return (baseAnswer, false);
+            }
+
+            List<string>? results = null;
+            for (int i = 0; i < qnumJoinMaps.Length; i++)
+            {
+                var map = qnumJoinMaps[i];
+                if (map != null && map.TryGetValue(trimmedPid, out string? value) && !string.IsNullOrEmpty(value))
+                {
+                    results ??= new List<string>(5);
+                    results.Add(value);
+                }
+            }
+
+            if (results != null && results.Count > 0)
+            {
+                string qnumJoinAll = "[" + string.Join("|", results) + "]";
+                return (qnumJoinAll + "_" + baseAnswer, true);
+            }
+
+            return (baseAnswer, false);
+        }
+
+        private static bool HasPidMappingChanged(string? oldFixedKeyMapJson, List<JObject> newList)
+        {
+            if (string.IsNullOrWhiteSpace(oldFixedKeyMapJson))
+            {
+                return newList.Count > 0;
+            }
+
+            try
+            {
+                if (JToken.Parse(oldFixedKeyMapJson) is not JArray oldArr)
+                {
+                    return newList.Count > 0;
+                }
+
+                if (oldArr.Count != newList.Count) return true;
+
+                var oldSet = new HashSet<string>(
+                    oldArr.OfType<JObject>().Select(o =>
+                        $"{o["projectnum"]?.ToString()?.Trim()}|{o["qnum"]?.ToString()?.Trim()}|{o["pid"]?.ToString()?.Trim()}|{o["answer"]?.ToString()}"),
+                    StringComparer.Ordinal);
+
+                foreach (var n in newList)
+                {
+                    string key = $"{n["projectnum"]?.ToString()?.Trim()}|{n["qnum"]?.ToString()?.Trim()}|{n["pid"]?.ToString()?.Trim()}|{n["answer"]?.ToString()}";
+                    if (!oldSet.Contains(key)) return true;
+                }
+
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         private static string GenerateFixedKey(string text)
         {
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(text ?? ""));
@@ -520,7 +584,7 @@ namespace SurveyonApi.Services
 
         private static string GetAnswerFinHash(IEnumerable<string> set)
         {
-            string concat = string.Join("|", set.Where(s => !string.IsNullOrWhiteSpace(s)).OrderBy(x => x, StringComparer.Ordinal));
+            string concat = string.Join("|", set.Where(s => !string.IsNullOrEmpty(s)).OrderBy(x => x, StringComparer.Ordinal));
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(concat));
             return Convert.ToHexString(hash).ToLowerInvariant();
         }

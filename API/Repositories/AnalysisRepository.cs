@@ -238,7 +238,8 @@ namespace SurveyonApi.Repositories
                                             (answer_origin -> qnum)::text,
                                             (SELECT value::text FROM jsonb_each(CASE WHEN jsonb_typeof(answer_origin) = 'object' THEN answer_origin ELSE '{}'::jsonb END) WHERE jsonb_typeof(value) = 'array' LIMIT 1)
                                         ) AS origin_items,
-                                        answer_fin::text AS answer_fin
+                                        answer_fin::text AS answer_fin,
+                                        answerfixedkeypnqnum::text AS answerfixedkeypnqnum
                                  FROM public.pn_in
                                  WHERE projectnum = @pn AND qnum = @qnum
                                  LIMIT 1";
@@ -259,7 +260,17 @@ namespace SurveyonApi.Repositories
         public async Task<List<AnalysisSourceRow>> GetSourceRowsAsync(string pn, string qnum, CancellationToken ct = default)
         {
             const string sql = @"SELECT projectnum, qnum, servername, qnum_text,
-                                        (answer_origin -> qnum)::text AS origin_items
+                                        COALESCE(
+                                            (answer_origin -> qnum)::text,
+                                            (answer_origin -> qnum_text)::text,
+                                            CASE WHEN jsonb_typeof(answer_origin) = 'array' THEN answer_origin::text END,
+                                            (SELECT value::text FROM jsonb_each(CASE WHEN jsonb_typeof(answer_origin) = 'object' THEN answer_origin ELSE '{}'::jsonb END) WHERE jsonb_typeof(value) = 'array' LIMIT 1)
+                                        ) AS origin_items,
+                                        qnum_join1::text AS qnum_join1,
+                                        qnum_join2::text AS qnum_join2,
+                                        qnum_join3::text AS qnum_join3,
+                                        qnum_join4::text AS qnum_join4,
+                                        qnum_join5::text AS qnum_join5
                                  FROM public.project_list
                                  WHERE merge_qnum = @qnum AND merge_pn = @pn AND useyn = '분석'
                                  ORDER BY mapid/1";
@@ -814,7 +825,9 @@ namespace SurveyonApi.Repositories
             string sql;
             if (isDuplicateRemove)
             {
-                sql = @"SELECT id, projectnum, servername, qnum, qnum_text, merge_pn, merge_qnum, answer_origin, mapid 
+                sql = @"SELECT id, projectnum, servername, qnum, qnum_text, merge_pn, merge_qnum, answer_origin, mapid,
+                               qnum_join1::text AS qnum_join1, qnum_join2::text AS qnum_join2, qnum_join3::text AS qnum_join3,
+                               qnum_join4::text AS qnum_join4, qnum_join5::text AS qnum_join5
                         FROM public.project_list 
                         WHERE (merge_pn = @pn OR projectnum = @pn) 
                           AND (merge_qnum = @qnum OR qnum = @qnum) 
@@ -822,7 +835,9 @@ namespace SurveyonApi.Repositories
             }
             else
             {
-                sql = @"SELECT id, projectnum, servername, qnum, qnum_text, merge_pn, merge_qnum, answer_origin, mapid 
+                sql = @"SELECT id, projectnum, servername, qnum, qnum_text, merge_pn, merge_qnum, answer_origin, mapid,
+                               qnum_join1::text AS qnum_join1, qnum_join2::text AS qnum_join2, qnum_join3::text AS qnum_join3,
+                               qnum_join4::text AS qnum_join4, qnum_join5::text AS qnum_join5
                         FROM public.project_list 
                         WHERE (merge_pn = @pn OR projectnum = @pn) 
                           AND (merge_qnum = @qnum OR qnum = @qnum) 

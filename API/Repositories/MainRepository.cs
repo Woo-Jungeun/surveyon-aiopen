@@ -3504,22 +3504,49 @@ namespace SurveyonApi.Repositories
             var listinfo = new Newtonsoft.Json.Linq.JArray();
             if (string.IsNullOrWhiteSpace(projectnum) || string.IsNullOrWhiteSpace(qnumvariable)) return listinfo;
 
+            string targetVar = qnumvariable.Trim();
+
             try
             {
-                // Postgreshdata의 surveyon_variables + surveyon_labels에서 보기 라벨(code, label) 사전 조회
-                var labelMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                if (!qnumvariable.Contains("_op"))
+                // 1. 변수 메타(오픈형 여부 판별) 및 폐쇄형 설문 보기 라벨(is_open = false) 사전 조회
+                bool isOpenVar = targetVar.Contains("_op", StringComparison.OrdinalIgnoreCase);
+                string sqlVarMeta = @"
+                    SELECT type
+                    FROM public.surveyon_variables
+                    WHERE pn = @pn
+                      AND (c_question_variable = @qnumvariable OR s_question_variable = @qnumvariable)
+                    LIMIT 1";
+                var dtVarMeta = await _postgreLib.ExecuteQueryAsync(sqlVarMeta, new List<NpgsqlParameter>
                 {
+                    new NpgsqlParameter("@pn", projectnum),
+                    new NpgsqlParameter("@qnumvariable", targetVar)
+                }, "Postgreshdata", ct);
+
+                if (dtVarMeta != null && dtVarMeta.Rows.Count > 0)
+                {
+                    string vType = dtVarMeta.Rows[0]["type"]?.ToString()?.Trim() ?? "";
+                    if (vType.Contains("open", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isOpenVar = true;
+                    }
+                }
+
+                var labelMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (!isOpenVar)
+                {
+                    // AI 오픈 코드북 라벨(is_open = true)이 설문 선택지 코드와 충돌하지 않도록 제외
                     string sqlLabel = @"
                         SELECT l.code, l.label 
                         FROM public.surveyon_variables v
                         JOIN public.surveyon_labels l ON l.variable_id = v.id
-                        WHERE v.pn = @pn AND (v.c_question_variable = @qnumvariable OR v.s_question_variable = @qnumvariable)";
-                    
+                        WHERE v.pn = @pn
+                          AND (v.c_question_variable = @qnumvariable OR v.s_question_variable = @qnumvariable)
+                          AND COALESCE(l.is_open, false) = false";
+
                     var dtLabels = await _postgreLib.ExecuteQueryAsync(sqlLabel, new List<NpgsqlParameter>
                     {
                         new NpgsqlParameter("@pn", projectnum),
-                        new NpgsqlParameter("@qnumvariable", qnumvariable)
+                        new NpgsqlParameter("@qnumvariable", targetVar)
                     }, "Postgreshdata", ct);
 
                     if (dtLabels != null && dtLabels.Rows.Count > 0)
@@ -3536,87 +3563,166 @@ namespace SurveyonApi.Repositories
                     }
                 }
 
-                DataTable select_answer = await GetTAnswerCountHdataAsync(projectnum, "4", "10", "", ct);
-                if (select_answer == null || select_answer.Rows.Count == 0) return listinfo;
+                // 2. PID별 최신 응답 1회 일괄 조회 (N+1 쿼리 제거 및 PID 중복 방지)
+                const string sqlAnswers = @"
+                    SELECT DISTINCT ON (TRIM(pid)) TRIM(pid) AS pid, response_data
+                    FROM public.surveyon_answer
+                    WHERE pn = @pn
+                      AND answer_state_code = 4
+                      AND silsa_type >= 0
+                      AND response_data IS NOT NULL
+                    ORDER BY TRIM(pid), updated_at DESC";
 
-                foreach (DataRow row in select_answer.Rows)
+                var dtAnswers = await _postgreLib.ExecuteQueryAsync(sqlAnswers, new List<NpgsqlParameter>
                 {
-                    string pid = row["pid"]?.ToString()?.Trim() ?? "";
-                    if (string.IsNullOrEmpty(pid)) continue;
+                    new NpgsqlParameter("@pn", projectnum)
+                }, "Postgreshdata", ct);
 
-                    DataTable select_answer_pid = await GetTAnswerCountHdataAsync(projectnum, "4", "11", pid, ct);
-                    if (select_answer_pid == null || select_answer_pid.Rows.Count == 0) continue;
+                if (dtAnswers != null && dtAnswers.Rows.Count > 0)
+                {
+                    string? parentPrefix = targetVar.Contains("_") ? targetVar.Split('_')[0] : null;
 
-                    string jsonData = select_answer_pid.Rows[0]["response_data"]?.ToString()?.Trim() 
-                                   ?? select_answer_pid.Rows[0]["originalData"]?.ToString()?.Trim() ?? "";
-                    if (string.IsNullOrEmpty(jsonData)) continue;
-
-                    try
+                    foreach (DataRow row in dtAnswers.Rows)
                     {
-                        var root = Newtonsoft.Json.Linq.JObject.Parse(jsonData);
-                        var rootObj = root["ROOT"] as Newtonsoft.Json.Linq.JObject;
-                        if (rootObj == null) continue;
+                        string pid = row["pid"]?.ToString()?.Trim() ?? "";
+                        string jsonData = row["response_data"]?.ToString()?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(pid) || string.IsNullOrEmpty(jsonData)) continue;
 
-                        string result = "";
-                        if (qnumvariable.Contains("_op"))
+                        try
                         {
-                            string parentKey = qnumvariable.Split('_')[0];
-                            string openValue = rootObj[parentKey]?[qnumvariable]?["@OPEN"]?.ToString() ?? "";
-                            if (string.IsNullOrEmpty(openValue) || openValue.Contains("data:image/png;base64"))
+                            var root = Newtonsoft.Json.Linq.JObject.Parse(jsonData);
+                            var rootObj = root["ROOT"] as Newtonsoft.Json.Linq.JObject;
+                            if (rootObj == null) continue;
+
+                            // 원본 변수명(targetVar, 예: q800_op1) 정확히 1:1 탐색 (Level-1 직속 → parentPrefix 하위 → 전체 섹션 하위)
+                            Newtonsoft.Json.Linq.JObject? sectionObj = rootObj.Property(targetVar, StringComparison.OrdinalIgnoreCase)?.Value as Newtonsoft.Json.Linq.JObject;
+                            if (sectionObj == null && !string.IsNullOrEmpty(parentPrefix))
                             {
-                                continue;
-                            }
-                            result = openValue.Replace("∬CanDK", "").Replace("CanDK", "");
-                        }
-                        else
-                        {
-                            Newtonsoft.Json.Linq.JObject? sectionObj = null;
-                            if (rootObj[qnumvariable] is Newtonsoft.Json.Linq.JObject directObj)
-                            {
-                                sectionObj = directObj;
-                            }
-                            else if (qnumvariable.Contains("_"))
-                            {
-                                string parentKey = qnumvariable.Split('_')[0];
-                                if (rootObj[parentKey] is Newtonsoft.Json.Linq.JObject pObj)
+                                if (rootObj.Property(parentPrefix, StringComparison.OrdinalIgnoreCase)?.Value is Newtonsoft.Json.Linq.JObject pObj)
                                 {
-                                    sectionObj = pObj[qnumvariable] as Newtonsoft.Json.Linq.JObject;
+                                    sectionObj = pObj.Property(targetVar, StringComparison.OrdinalIgnoreCase)?.Value as Newtonsoft.Json.Linq.JObject;
+                                }
+                            }
+                            if (sectionObj == null)
+                            {
+                                foreach (var prop in rootObj.Properties())
+                                {
+                                    if (prop.Value is Newtonsoft.Json.Linq.JObject childContainer)
+                                    {
+                                        var matched = childContainer.Property(targetVar, StringComparison.OrdinalIgnoreCase)?.Value as Newtonsoft.Json.Linq.JObject;
+                                        if (matched != null)
+                                        {
+                                            sectionObj = matched;
+                                            break;
+                                        }
+                                    }
                                 }
                             }
 
-                            string code = sectionObj?["@CODE"]?.ToString()?.Trim() ?? "";
-                            string label = "";
-                            if (!string.IsNullOrEmpty(code) && labelMap.TryGetValue(code, out var dbLabel))
+                            if (sectionObj == null) continue;
+
+                            string openField = sectionObj["@OPEN"]?.ToString() ?? "";
+                            string codeField = sectionObj["@CODE"]?.ToString()?.Trim() ?? "";
+                            string result = "";
+
+                            if (isOpenVar || (!string.IsNullOrEmpty(openField) && string.IsNullOrEmpty(codeField)))
                             {
-                                label = dbLabel;
+                                // 오픈변수: @OPEN 우선, SAV(SPSS)의 경우 @CODE에 원문 텍스트가 저장되므로 폴백
+                                string openValue = !string.IsNullOrEmpty(openField)
+                                    ? openField
+                                    : (codeField != "__explain__" ? codeField : "");
+
+                                if (string.IsNullOrEmpty(openValue) || openValue.Contains("data:image/png;base64"))
+                                {
+                                    continue;
+                                }
+                                result = openValue.Replace("∬CanDK", "").Replace("CanDK", "").Trim();
                             }
                             else
                             {
-                                label = sectionObj?["@LABEL"]?.ToString()?.Trim() ?? "";
+                                string label = "";
+                                if (!string.IsNullOrEmpty(codeField) && labelMap.TryGetValue(codeField, out var dbLabel))
+                                {
+                                    label = dbLabel;
+                                }
+                                else
+                                {
+                                    label = sectionObj["@LABEL"]?.ToString()?.Trim() ?? "";
+                                }
+
+                                if (!string.IsNullOrEmpty(codeField) || !string.IsNullOrEmpty(label))
+                                {
+                                    result = $"({codeField}){label}";
+                                }
+                                else if (!string.IsNullOrEmpty(openField) && !openField.Contains("data:image/png;base64"))
+                                {
+                                    result = openField.Replace("∬CanDK", "").Replace("CanDK", "").Trim();
+                                }
                             }
 
-                            if (!string.IsNullOrEmpty(code) || !string.IsNullOrEmpty(label))
+                            if (!string.IsNullOrEmpty(result))
                             {
-                                result = $"({code}){label}";
-                            }
-                            else
-                            {
-                                result = sectionObj?.ToString() ?? "";
+                                listinfo.Add(new Newtonsoft.Json.Linq.JObject
+                                {
+                                    ["pid"] = pid,
+                                    ["qnumjoin_val"] = result
+                                });
                             }
                         }
-
-                        if (!string.IsNullOrEmpty(result))
+                        catch
                         {
-                            listinfo.Add(new Newtonsoft.Json.Linq.JObject
-                            {
-                                ["pid"] = pid,
-                                ["qnumjoin_val"] = result
-                            });
+                            // Skip malformed JSON row
                         }
                     }
-                    catch
+                }
+
+                // 3. HData surveyon_answer에 데이터가 없는 경우 (QMaster 또는 엑셀 업로드 프로젝트 폴백: 원본 변수명 & PID 1:1 매칭)
+                if (listinfo.Count == 0)
+                {
+                    var qmFallback = await GetRpsAnswerDataAsync(projectnum, targetVar, ct);
+                    if (qmFallback != null && qmFallback.Count > 0)
                     {
-                        // Skip malformed JSON row
+                        return qmFallback;
+                    }
+
+                    const string sqlPlFallback = @"
+                        SELECT qnum, answer_origin
+                        FROM public.project_list
+                        WHERE (merge_pn = @pn OR projectnum = @pn)
+                          AND qnum = @qnumvariable
+                        ORDER BY id DESC
+                        LIMIT 1";
+                    var dtPl = await _postgreLib.ExecuteQueryAsync(sqlPlFallback, new List<NpgsqlParameter>
+                    {
+                        new NpgsqlParameter("@pn", projectnum),
+                        new NpgsqlParameter("@qnumvariable", targetVar)
+                    }, "Postgres", ct);
+
+                    if (dtPl != null && dtPl.Rows.Count > 0)
+                    {
+                        string aoJson = dtPl.Rows[0]["answer_origin"]?.ToString() ?? "";
+                        if (!string.IsNullOrWhiteSpace(aoJson))
+                        {
+                            var tok = JToken.Parse(aoJson);
+                            JArray? arr = tok as JArray ?? (tok is JObject o ? (o[targetVar] as JArray ?? o.Properties().FirstOrDefault()?.Value as JArray) : null);
+                            if (arr != null)
+                            {
+                                var seenPids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                foreach (var item in arr.OfType<JObject>())
+                                {
+                                    string pid = item["pid"]?.ToString()?.Trim() ?? "";
+                                    string orig = item["answer_origin"]?.ToString()?.Trim() ?? "";
+                                    if (!string.IsNullOrEmpty(pid) && !string.IsNullOrEmpty(orig) && seenPids.Add(pid))
+                                    {
+                                        listinfo.Add(new JObject
+                                        {
+                                            ["pid"] = pid,
+                                            ["qnumjoin_val"] = orig
+                                        });
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3809,7 +3915,7 @@ namespace SurveyonApi.Repositories
                 DataTable dtTarget;
                 if (int.TryParse(qnum, out int targetId))
                 {
-                    string sqlFindById = "SELECT id, qnum, qnum_text, merge_qnum, answer_origin FROM public.project_list WHERE merge_pn = @projectnum AND id = @id LIMIT 1";
+                    string sqlFindById = "SELECT id, projectnum, qnum, qnum_text, merge_qnum, answer_origin FROM public.project_list WHERE merge_pn = @projectnum AND id = @id LIMIT 1";
                     dtTarget = await _postgreLib.ExecuteQueryAsync(sqlFindById, new List<NpgsqlParameter>
                     {
                         new NpgsqlParameter("@projectnum", projectnum),
@@ -3818,7 +3924,7 @@ namespace SurveyonApi.Repositories
                 }
                 else
                 {
-                    string sqlFindByQnum = "SELECT id, qnum, qnum_text, merge_qnum, answer_origin FROM public.project_list WHERE merge_pn = @projectnum AND (qnum = @qnum OR id::text = @qnum) LIMIT 1";
+                    string sqlFindByQnum = "SELECT id, projectnum, qnum, qnum_text, merge_qnum, answer_origin FROM public.project_list WHERE merge_pn = @projectnum AND (qnum = @qnum OR id::text = @qnum) LIMIT 1";
                     dtTarget = await _postgreLib.ExecuteQueryAsync(sqlFindByQnum, new List<NpgsqlParameter>
                     {
                         new NpgsqlParameter("@projectnum", projectnum),
@@ -3840,7 +3946,7 @@ namespace SurveyonApi.Repositories
                 if (!string.IsNullOrEmpty(mergeQnum))
                 {
                     // [통합 문항]: 동일 merge_qnum을 가진 모든 문항 조회
-                    string sqlGroup = "SELECT id, qnum, qnum_text, merge_qnum, answer_origin FROM public.project_list WHERE merge_pn = @projectnum AND merge_qnum = @merge_qnum";
+                    string sqlGroup = "SELECT id, projectnum, qnum, qnum_text, merge_qnum, answer_origin FROM public.project_list WHERE merge_pn = @projectnum AND merge_qnum = @merge_qnum";
                     var dtGroup = await _postgreLib.ExecuteQueryAsync(sqlGroup, new List<NpgsqlParameter>
                     {
                         new NpgsqlParameter("@projectnum", projectnum),
@@ -3860,16 +3966,20 @@ namespace SurveyonApi.Repositories
 
                 if (targetRows.Count == 0) targetRows.Add(targetRow);
 
-                // 3. selectedVars에 대해 HData 응답데이터 사전 조회 및 캐싱 (중복 조회 방지)
-                var varDataMap = new Dictionary<int, (string varName, List<(string pid, string val)> data)>();
-                int vIdx = 0;
-                foreach (var v in selectedVars)
-                {
-                    if (string.IsNullOrWhiteSpace(v)) continue;
-                    vIdx++;
-                    if (vIdx > 5) break;
+                // 3. selectedVars 정리 (최대 5개) 및 하위 projectnum별 HData 응답 캐시
+                var activeVars = selectedVars
+                    .Where(v => !string.IsNullOrWhiteSpace(v))
+                    .Select(v => v.Trim())
+                    .Take(5)
+                    .ToList();
+                var answerCache = new Dictionary<string, List<(string pid, string val)>>(StringComparer.OrdinalIgnoreCase);
 
-                    var answerDataResult = await GetRpsAnswerDataHdataAsync(projectnum, v, ct);
+                async Task<List<(string pid, string val)>> GetCachedPidValsAsync(string targetPn, string varName)
+                {
+                    string cacheKey = $"{targetPn}|{varName}";
+                    if (answerCache.TryGetValue(cacheKey, out var cached)) return cached;
+
+                    var answerDataResult = await GetRpsAnswerDataHdataAsync(targetPn, varName, ct);
                     var pidValList = new List<(string pid, string val)>();
                     if (answerDataResult != null)
                     {
@@ -3883,7 +3993,8 @@ namespace SurveyonApi.Repositories
                             }
                         }
                     }
-                    varDataMap[vIdx] = (v, pidValList);
+                    answerCache[cacheKey] = pidValList;
+                    return pidValList;
                 }
 
                 // 4. 대상 각 문항(행)별로 실제 응답한 PID(answer_origin)를 추출하여 매칭되는 필터값만 qnum_join1~5에 저장
@@ -3891,6 +4002,8 @@ namespace SurveyonApi.Repositories
                 {
                     if (row["id"] == null || !int.TryParse(row["id"]?.ToString(), out int tid)) continue;
 
+                    string rowPn = row.Table.Columns.Contains("projectnum") ? (row["projectnum"]?.ToString()?.Trim() ?? "") : "";
+                    if (string.IsNullOrEmpty(rowPn)) rowPn = projectnum;
                     string rowQnum = row["qnum"]?.ToString()?.Trim() ?? "";
                     string rowQnumText = row["qnum_text"]?.ToString()?.Trim() ?? "";
                     string rowMergeQnum = row["merge_qnum"]?.ToString()?.Trim() ?? "";
@@ -3911,16 +4024,16 @@ namespace SurveyonApi.Repositories
                     }
 
                     // 4-2. validPids에 속한 응답자 PID만 선별하여 qnum_join{joinIdx} 업데이트
-                    foreach (var kvp in varDataMap)
+                    for (int i = 0; i < activeVars.Count; i++)
                     {
-                        int joinIdx = kvp.Key;
-                        string varName = kvp.Value.varName;
-                        var allPidValList = kvp.Value.data;
+                        int joinIdx = i + 1;
+                        string varName = activeVars[i];
+                        var allPidValList = await GetCachedPidValsAsync(rowPn, varName);
 
                         var filteredJArray = new Newtonsoft.Json.Linq.JArray();
                         foreach (var (pid, val) in allPidValList)
                         {
-                            // 해당 문항에 실제로 응답한 PID인 경우에만 추가!
+                            // 해당 문항에 실제로 응답한 PID인 경우에만 1:1 매칭 추가
                             if (validPids.Contains(pid))
                             {
                                 filteredJArray.Add(new Newtonsoft.Json.Linq.JObject
@@ -3960,20 +4073,24 @@ namespace SurveyonApi.Repositories
         {
             try
             {
-                // 1. useYN = '분석'인 전체 문항 조회 (answer_origin 포함)
-                string sqlTargetList = "SELECT id, qnum_text, qnum, merge_qnum, answer_origin FROM public.project_list WHERE merge_pn = @projectnum AND useYN = '분석'";
+                // 1. useYN = '분석'인 전체 문항 조회 (projectnum, answer_origin 포함)
+                string sqlTargetList = "SELECT id, projectnum, qnum_text, qnum, merge_qnum, answer_origin FROM public.project_list WHERE merge_pn = @projectnum AND useYN = '분석'";
                 var dtTargets = await _postgreLib.ExecuteQueryAsync(sqlTargetList, new List<NpgsqlParameter> { new NpgsqlParameter("@projectnum", projectnum) }, "Postgres", ct);
 
-                // 2. selectedVars에 대해 HData 응답데이터 사전 조회 및 캐싱
-                var varDataMap = new Dictionary<int, (string varName, List<(string pid, string val)> data)>();
-                int vIdx = 0;
-                foreach (var v in selectedVars)
-                {
-                    if (string.IsNullOrWhiteSpace(v)) continue;
-                    vIdx++;
-                    if (vIdx > 5) break;
+                // 2. selectedVars 정리 및 하위 projectnum별 HData 응답데이터 사전 조회 캐싱
+                var activeVars = selectedVars
+                    .Where(v => !string.IsNullOrWhiteSpace(v))
+                    .Select(v => v.Trim())
+                    .Take(5)
+                    .ToList();
+                var answerCache = new Dictionary<string, List<(string pid, string val)>>(StringComparer.OrdinalIgnoreCase);
 
-                    var answerDataResult = await GetRpsAnswerDataHdataAsync(projectnum, v, ct);
+                async Task<List<(string pid, string val)>> GetCachedPidValsAsync(string targetPn, string varName)
+                {
+                    string cacheKey = $"{targetPn}|{varName}";
+                    if (answerCache.TryGetValue(cacheKey, out var cached)) return cached;
+
+                    var answerDataResult = await GetRpsAnswerDataHdataAsync(targetPn, varName, ct);
                     var pidValList = new List<(string pid, string val)>();
                     if (answerDataResult != null)
                     {
@@ -3987,7 +4104,8 @@ namespace SurveyonApi.Repositories
                             }
                         }
                     }
-                    varDataMap[vIdx] = (v, pidValList);
+                    answerCache[cacheKey] = pidValList;
+                    return pidValList;
                 }
 
                 foreach (DataRow row in dtTargets.Rows)
@@ -3995,6 +4113,8 @@ namespace SurveyonApi.Repositories
                     string targetId = row["id"]?.ToString()?.Trim() ?? "";
                     if (string.IsNullOrEmpty(targetId) || !int.TryParse(targetId, out int idVal)) continue;
 
+                    string rowPn = row.Table.Columns.Contains("projectnum") ? (row["projectnum"]?.ToString()?.Trim() ?? "") : "";
+                    if (string.IsNullOrEmpty(rowPn)) rowPn = projectnum;
                     string rowQnum = row["qnum"]?.ToString()?.Trim() ?? "";
                     string rowQnumText = row["qnum_text"]?.ToString()?.Trim() ?? "";
                     string rowMergeQnum = row["merge_qnum"]?.ToString()?.Trim() ?? "";
@@ -4015,11 +4135,11 @@ namespace SurveyonApi.Repositories
                     }
 
                     // validPids에 속한 응답자 PID만 선별하여 qnum_join{joinIdx} 업데이트
-                    foreach (var kvp in varDataMap)
+                    for (int i = 0; i < activeVars.Count; i++)
                     {
-                        int joinIdx = kvp.Key;
-                        string varName = kvp.Value.varName;
-                        var allPidValList = kvp.Value.data;
+                        int joinIdx = i + 1;
+                        string varName = activeVars[i];
+                        var allPidValList = await GetCachedPidValsAsync(rowPn, varName);
 
                         var filteredJArray = new Newtonsoft.Json.Linq.JArray();
                         foreach (var (pid, val) in allPidValList)
@@ -5251,14 +5371,21 @@ namespace SurveyonApi.Repositories
                     }
                     catch { }
 
-                    // 4. 원본 answer_origin 기준 fixed_key 매핑 (다중 키 인덱싱)
-                    var keyToudpateanswer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    // 4. 원본 answer(접두어 포함) 및 answerfixedkeypnqnum 기준 fixed_key 매핑 (동일 answer_origin 덮어쓰기 방지)
+                    var answerToFixedKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var answerFinToFixedKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var pidQnumToFixedKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var unambiguousOriginToFixedKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var ambiguousOrigins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
                     if (!string.IsNullOrWhiteSpace(pnin_json_data_origin))
                     {
                         try
                         {
                             JObject pnin_obj_origin = JObject.Parse(pnin_json_data_origin);
-                            if (pnin_obj_origin[merge_qnum] is JArray items)
+                            JArray? items = (pnin_obj_origin[merge_qnum] as JArray)
+                                         ?? (pnin_obj_origin.Properties().FirstOrDefault(p => p.Value is JArray)?.Value as JArray);
+                            if (items != null)
                             {
                                 foreach (JObject item in items)
                                 {
@@ -5272,9 +5399,56 @@ namespace SurveyonApi.Repositories
                                     string ansFin = (rawAnsFin.Length >= 1 && rawAnsFin.Trim().Length == 0) ? " " : rawAnsFin.Trim();
                                     string ans = (rawAns.Length >= 1 && rawAns.Trim().Length == 0) ? " " : rawAns.Trim();
 
-                                    if (!string.IsNullOrEmpty(ansOrig) && !keyToudpateanswer.ContainsKey(ansOrig)) keyToudpateanswer[ansOrig] = fixed_key;
-                                    if (!string.IsNullOrEmpty(ansFin) && !keyToudpateanswer.ContainsKey(ansFin)) keyToudpateanswer[ansFin] = fixed_key;
-                                    if (!string.IsNullOrEmpty(ans) && !keyToudpateanswer.ContainsKey(ans)) keyToudpateanswer[ans] = fixed_key;
+                                    if (!string.IsNullOrEmpty(ans)) answerToFixedKey[ans] = fixed_key;
+                                    if (!string.IsNullOrEmpty(ansFin) && !answerFinToFixedKey.ContainsKey(ansFin)) answerFinToFixedKey[ansFin] = fixed_key;
+
+                                    if (!string.IsNullOrEmpty(ansOrig))
+                                    {
+                                        bool isPrefixed = !string.IsNullOrEmpty(ans) && Regex.IsMatch(ans, @"^\[[^\]]*\]_");
+                                        if (isPrefixed)
+                                        {
+                                            ambiguousOrigins.Add(ansOrig);
+                                            unambiguousOriginToFixedKey.Remove(ansOrig);
+                                        }
+                                        else if (!ambiguousOrigins.Contains(ansOrig))
+                                        {
+                                            if (unambiguousOriginToFixedKey.TryGetValue(ansOrig, out var existFk) && existFk != fixed_key)
+                                            {
+                                                ambiguousOrigins.Add(ansOrig);
+                                                unambiguousOriginToFixedKey.Remove(ansOrig);
+                                            }
+                                            else
+                                            {
+                                                unambiguousOriginToFixedKey[ansOrig] = fixed_key;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    string pnin_fk_map_json = rowlist.Table.Columns.Contains("answerfixedkeypnqnum")
+                        ? (rowlist["answerfixedkeypnqnum"]?.ToString()?.TrimEnd() ?? "")
+                        : "";
+                    if (!string.IsNullOrWhiteSpace(pnin_fk_map_json))
+                    {
+                        try
+                        {
+                            if (JToken.Parse(pnin_fk_map_json) is JArray fkMapArr)
+                            {
+                                foreach (var mItem in fkMapArr.OfType<JObject>())
+                                {
+                                    string fk = mItem["fixed_key"]?.ToString()?.Trim() ?? "";
+                                    string mPid = mItem["pid"]?.ToString()?.Trim() ?? "";
+                                    string mQnum = mItem["qnum"]?.ToString()?.Trim() ?? "";
+                                    string mPn = mItem["projectnum"]?.ToString()?.Trim() ?? "";
+                                    if (string.IsNullOrEmpty(fk) || string.IsNullOrEmpty(mPid)) continue;
+                                    if (!string.IsNullOrEmpty(mPn) && !string.IsNullOrEmpty(mQnum))
+                                        pidQnumToFixedKey[$"{mPn}|{mQnum}|{mPid}"] = fk;
+                                    if (!string.IsNullOrEmpty(mQnum))
+                                        pidQnumToFixedKey[$"{mQnum}|{mPid}"] = fk;
                                 }
                             }
                         }
@@ -5337,6 +5511,13 @@ namespace SurveyonApi.Repositories
 
                         if (string.IsNullOrEmpty(json_data_origin)) continue;
 
+                        var rowJoinMaps = NewOldJsonService.ParseQnumJoinMaps(
+                            rowlist2.Table.Columns.Contains("qnum_join1") ? rowlist2["qnum_join1"]?.ToString() : null,
+                            rowlist2.Table.Columns.Contains("qnum_join2") ? rowlist2["qnum_join2"]?.ToString() : null,
+                            rowlist2.Table.Columns.Contains("qnum_join3") ? rowlist2["qnum_join3"]?.ToString() : null,
+                            rowlist2.Table.Columns.Contains("qnum_join4") ? rowlist2["qnum_join4"]?.ToString() : null,
+                            rowlist2.Table.Columns.Contains("qnum_join5") ? rowlist2["qnum_join5"]?.ToString() : null);
+
                         try
                         {
                             JObject obj_origin = JObject.Parse(json_data_origin);
@@ -5350,20 +5531,30 @@ namespace SurveyonApi.Repositories
                                     string ans_orig = (rawAnsOrig.Length >= 1 && rawAnsOrig.Trim().Length == 0) ? " " : rawAnsOrig.Trim();
                                     string ans_fin = (rawAnsFin.Length >= 1 && rawAnsFin.Trim().Length == 0) ? " " : rawAnsFin.Trim();
                                     string ans = (rawAns.Length >= 1 && rawAns.Trim().Length == 0) ? " " : rawAns.Trim();
-                                    string pid = item["pid"]?.ToString() ?? "";
+                                    string pid = item["pid"]?.ToString()?.Trim() ?? "";
                                     if (string.IsNullOrWhiteSpace(pid)) continue;
 
                                     List<string> pidList = GetOrCreateDict(GetOrCreateDict(merge_pn_pid, pn), merge_qnum);
                                     if (!pidList.Contains(pid)) pidList.Add(pid);
 
-                                    // 다중 Fallback 매칭 (answer_origin -> answer_fin -> answer)
+                                    string baseFin = !string.IsNullOrEmpty(ans_fin) ? ans_fin : (!string.IsNullOrEmpty(ans) ? ans : ans_orig);
+                                    var (effectiveFin, hasPrefix) = NewOldJsonService.BuildPidPrefixedAnswer(pid, baseFin, rowJoinMaps);
+                                    var (effectiveOrig, _) = NewOldJsonService.BuildPidPrefixedAnswer(pid, ans_orig, rowJoinMaps);
+
+                                    // PID별 필터 접두어 포함 키 우선 매칭 -> answerfixedkeypnqnum -> (비필터 문항인 경우에만) 단일 원본 키 폴백
                                     string? fixed_key = null;
-                                    if (!string.IsNullOrEmpty(ans_orig) && keyToudpateanswer.TryGetValue(ans_orig, out var fk1))
+                                    if (!string.IsNullOrEmpty(effectiveFin) && answerToFixedKey.TryGetValue(effectiveFin, out var fk1))
                                         fixed_key = fk1;
-                                    else if (!string.IsNullOrEmpty(ans_fin) && keyToudpateanswer.TryGetValue(ans_fin, out var fk2))
+                                    else if (!string.IsNullOrEmpty(effectiveOrig) && answerToFixedKey.TryGetValue(effectiveOrig, out var fk2))
                                         fixed_key = fk2;
-                                    else if (!string.IsNullOrEmpty(ans) && keyToudpateanswer.TryGetValue(ans, out var fk3))
+                                    else if (pidQnumToFixedKey.TryGetValue($"{pn}|{qnum}|{pid}", out var fk3) || pidQnumToFixedKey.TryGetValue($"{qnum}|{pid}", out fk3))
                                         fixed_key = fk3;
+                                    else if (!string.IsNullOrEmpty(effectiveFin) && answerFinToFixedKey.TryGetValue(effectiveFin, out var fk4))
+                                        fixed_key = fk4;
+                                    else if (!hasPrefix && !string.IsNullOrEmpty(baseFin) && unambiguousOriginToFixedKey.TryGetValue(baseFin, out var fk5))
+                                        fixed_key = fk5;
+                                    else if (!hasPrefix && !string.IsNullOrEmpty(ans_orig) && unambiguousOriginToFixedKey.TryGetValue(ans_orig, out var fk6))
+                                        fixed_key = fk6;
 
                                     if (string.IsNullOrWhiteSpace(fixed_key)) continue;
 

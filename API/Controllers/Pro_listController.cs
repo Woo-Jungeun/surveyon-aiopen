@@ -1001,7 +1001,11 @@ namespace SurveyonApi.Controllers
             var selectedVars = ExtractSelectedVars(req);
 
             bool success = await _mainRepository.UpdateFilterAllAsync(projectnum, selectedVars, HttpContext.RequestAborted);
-            if (success) return await ReturnResponse("777", new { message = "전체 분석문항 필터 일괄 설정 저장 완료" });
+            if (success)
+            {
+                await _newOldJsonService.NewOldCheckAsync(projectnum, "", "", HttpContext.RequestAborted);
+                return await ReturnResponse("777", new { message = "전체 분석문항 필터 일괄 설정 저장 완료" });
+            }
             return await ReturnError("761");
         }
 
@@ -1011,11 +1015,19 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
-            string qnum = !string.IsNullOrEmpty(req.qnum) ? req.qnum : (req.qid ?? "");
+            string qnum = !string.IsNullOrEmpty(req.qnum) ? req.qnum.Trim() : (req.qid?.Trim() ?? "");
             var selectedVars = ExtractSelectedVars(req);
 
             bool success = await _mainRepository.UpdateFilterSingleAsync(projectnum, qnum, selectedVars, HttpContext.RequestAborted);
-            if (success) return await ReturnResponse("777", new { message = "필터 문항별 설정 저장 완료" });
+            if (success)
+            {
+                if (int.TryParse(qnum, out _))
+                    await _newOldJsonService.NewOldCheckAsync(projectnum, "", qnum, HttpContext.RequestAborted);
+                else
+                    await _newOldJsonService.NewOldCheckAsync(projectnum, qnum, "", HttpContext.RequestAborted);
+
+                return await ReturnResponse("777", new { message = "필터 문항별 설정 저장 완료" });
+            }
             return await ReturnError("761");
         }
 

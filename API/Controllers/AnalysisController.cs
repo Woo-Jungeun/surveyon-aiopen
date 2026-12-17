@@ -62,12 +62,22 @@ namespace SurveyonApi.Controllers
         // ── 3. 보기 탭 [POST /analysis/codes] (레거시 edit gb=lb) ──
         [HttpPost("codes")]
         public Task<IActionResult> Codes([FromBody] AnalysisRequest req)
-            => RunQuestionRead(req, "codes", (pn, qnum, user, ct) => _service.BuildCodesAsync(pn, qnum, ct)!);
+            => RunQuestionRead(req, "codes", async (pn, qnum, user, ct) =>
+            {
+                int? qid = await _service.ResolveQidAsync(pn, qnum, ct);
+                await _newOldJsonService.NewOldCheckAsync(pn, qnum, qid?.ToString() ?? "", ct);
+                return await _service.BuildCodesAsync(pn, qnum, ct);
+            });
 
         // ── 4. rawdata 탭 [POST /analysis/rawdata] (레거시 edit gb=list) ──
         [HttpPost("rawdata")]
         public Task<IActionResult> Rawdata([FromBody] AnalysisRequest req)
-            => RunQuestionRead(req, "rawdata", (pn, qnum, user, ct) => _service.BuildRawdataAsync(pn, qnum, ct)!);
+            => RunQuestionRead(req, "rawdata", async (pn, qnum, user, ct) =>
+            {
+                int? qid = await _service.ResolveQidAsync(pn, qnum, ct);
+                await _newOldJsonService.NewOldCheckAsync(pn, qnum, qid?.ToString() ?? "", ct);
+                return await _service.BuildRawdataAsync(pn, qnum, ct);
+            });
 
         // ── 5. 분석 팝업 확인 [POST /analysis/popup_check] (레거시 edit gb=popupcheck) ──
         [HttpPost("popup_check")]

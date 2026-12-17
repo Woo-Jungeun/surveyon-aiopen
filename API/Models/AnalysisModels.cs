@@ -47,6 +47,8 @@ namespace SurveyonApi.Models
         public string? origin_items { get; set; }
         /// <summary>answer_fin (JSON 배열 문자열)</summary>
         public string? answer_fin { get; set; }
+        /// <summary>PID·원본문항별 fixed_key 매핑 배열 (JSON 배열 문자열)</summary>
+        public string? answerfixedkeypnqnum { get; set; }
     }
 
     /// <summary>pn_lb 조회 결과</summary>
@@ -66,6 +68,11 @@ namespace SurveyonApi.Models
         public string? qnum_text { get; set; }
         /// <summary>answer_origin -> qnum (JSON 배열 문자열)</summary>
         public string? origin_items { get; set; }
+        public string? qnum_join1 { get; set; }
+        public string? qnum_join2 { get; set; }
+        public string? qnum_join3 { get; set; }
+        public string? qnum_join4 { get; set; }
+        public string? qnum_join5 { get; set; }
     }
 
     /// <summary>사용자 API 키 설정 (pro_login)</summary>
@@ -183,5 +190,10 @@ namespace SurveyonApi.Models
         public string merge_qnum { get; set; } = "";
         public string answer_origin { get; set; } = "";
         public string? mapid { get; set; }
+        public string? qnum_join1 { get; set; }
+        public string? qnum_join2 { get; set; }
+        public string? qnum_join3 { get; set; }
+        public string? qnum_join4 { get; set; }
+        public string? qnum_join5 { get; set; }
     }
 }

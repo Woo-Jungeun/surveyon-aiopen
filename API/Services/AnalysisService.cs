@@ -371,8 +371,6 @@ namespace SurveyonApi.Services
             var pidlv123code = new Dictionary<string, Dictionary<string, string?>>();
             var pidsentiment = new Dictionary<string, Dictionary<string, string?>>();
             var pidrecheckyn = new Dictionary<string, Dictionary<string, string?>>();
-            var keyToAnswer = new Dictionary<string, string?>();
-            var keyToAnswerFin = new Dictionary<string, string?>();
 
             if (pnIn != null)
             {
@@ -392,30 +390,9 @@ namespace SurveyonApi.Services
                     Set(pidsentiment, fk, cid, Str(o, "sentiment"));
                     Set(pidrecheckyn, fk, cid, recheckyn);
                 }
-
-                foreach (var row in ParseArray(pnIn.origin_items).OfType<JObject>())
-                {
-                    string origin = Str(row, "answer_origin")?.ToLower() ?? "";
-                    string? fkVal = Str(row, "fixed_key");
-                    string? finVal = StrPreserveSingleSpace(row, "answer_fin");
-                    string? ansVal = StrPreserveSingleSpace(row, "answer");
-                    if (!string.IsNullOrEmpty(origin))
-                    {
-                        keyToAnswer[origin] = fkVal;
-                        keyToAnswerFin[origin] = finVal;
-                    }
-                    if (!string.IsNullOrEmpty(finVal) && !keyToAnswer.ContainsKey(finVal))
-                    {
-                        keyToAnswer[finVal] = fkVal;
-                        keyToAnswerFin[finVal] = finVal;
-                    }
-                    if (!string.IsNullOrEmpty(ansVal) && !keyToAnswer.ContainsKey(ansVal))
-                    {
-                        keyToAnswer[ansVal] = fkVal;
-                        keyToAnswerFin[ansVal] = finVal ?? ansVal;
-                    }
-                }
             }
+
+            var resolver = PnInFixedKeyResolver.Build(pnIn?.origin_items, pnIn?.answerfixedkeypnqnum);
 
             // PID별 최초 응답일: 조사번호당 1회만 QM 조회 (레거시는 원본 문항행마다 반복 조회)
             var pnList = sources.Select(s => s.projectnum?.TrimEnd() ?? "").Distinct().ToList();
@@ -427,24 +404,24 @@ namespace SurveyonApi.Services
             var result = new JArray();
             foreach (var src in sources)
             {
+                string srcPn = src.projectnum?.TrimEnd() ?? "";
                 string srcQnum = src.qnum?.TrimEnd() ?? "";
-                foreach (var kv in dateTasks[src.projectnum?.TrimEnd() ?? ""].Result)
+                foreach (var kv in dateTasks[srcPn].Result)
                 {
                     if (!piddate.ContainsKey(kv.Key)) piddate[kv.Key] = kv.Value;
                 }
 
+                var rowJoinMaps = NewOldJsonService.ParseQnumJoinMaps(
+                    src.qnum_join1, src.qnum_join2, src.qnum_join3, src.qnum_join4, src.qnum_join5);
+
                 foreach (var item in ParseArray(src.origin_items).OfType<JObject>())
                 {
-                    string answerOrigin = item["answer_origin"]?.ToString().TrimEnd().ToLower() ?? "";
-                    string rawSrcFin = item["answer_fin"]?.ToString() ?? "";
-                    string srcAnswerFin = (rawSrcFin.Length >= 1 && rawSrcFin.TrimEnd().Length == 0) ? " " : rawSrcFin.TrimEnd().ToLower();
-                    string pid = item["pid"]?.ToString() ?? "";
-                    string fixedKey = keyToAnswer.TryGetValue(answerOrigin, out var fkv)
-                        ? (fkv ?? "")
-                        : (keyToAnswer.TryGetValue(srcAnswerFin, out fkv) ? (fkv ?? "") : "");
-                    string? answerfin = keyToAnswerFin.TryGetValue(answerOrigin, out var af)
-                        ? af
-                        : (keyToAnswerFin.TryGetValue(srcAnswerFin, out af) ? af : (srcAnswerFin == " " ? " " : ""));
+                    string rawOrigin = item["answer_origin"]?.ToString() ?? "";
+                    string answerOrigin = rawOrigin.TrimEnd();
+                    string? rawSrcFin = item["answer_fin"]?.ToString() ?? item["answer"]?.ToString();
+                    string pid = item["pid"]?.ToString()?.Trim() ?? "";
+
+                    var (fixedKey, answerfin) = resolver.Resolve(srcPn, srcQnum, pid, rawOrigin, rawSrcFin, rowJoinMaps);
 
                     // 레거시와 동일: cid "1"이 없으면 사전을 새로 만들어 "1"="" 로 교체 (이후 행에도 영향)
                     if (!pidlv123code.TryGetValue(fixedKey, out var codeMap) || !codeMap.ContainsKey("1"))
@@ -629,6 +606,154 @@ namespace SurveyonApi.Services
             if (raw == " " || raw.EndsWith("_ ")) return raw;
             string trimmed = raw.TrimEnd();
             return (raw.Length >= 1 && trimmed.Length == 0) ? " " : trimmed;
+        }
+
+        /// <summary>
+        /// PID·원본문항(qnum)·필터문항(qnum_join1~5) 1:1 매칭 기반 fixed_key / answer_fin 해석기
+        /// - 동일 원본응답(예: "없음")이라도 PID별 필터 접두어([삼성]_없음 vs [현대차증권]_없음)가 서로 덮어쓰지 않도록 격리 매칭
+        /// </summary>
+        private sealed class PnInFixedKeyResolver
+        {
+            private readonly Dictionary<string, string> _fixedKeyToAnswerFin = new(StringComparer.Ordinal);
+            private readonly Dictionary<string, string> _answerToFixedKey = new(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, string> _answerFinToFixedKey = new(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, string> _pidQnumToFixedKey = new(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, string> _unambiguousOriginToFixedKey = new(StringComparer.OrdinalIgnoreCase);
+            private readonly HashSet<string> _ambiguousOrigins = new(StringComparer.OrdinalIgnoreCase);
+
+            public static PnInFixedKeyResolver Build(string? originItemsJson, string? answerFixedKeyPnQnumJson)
+            {
+                var r = new PnInFixedKeyResolver();
+
+                foreach (var row in ParseArray(originItemsJson).OfType<JObject>())
+                {
+                    string fk = Str(row, "fixed_key") ?? "";
+                    if (string.IsNullOrEmpty(fk)) continue;
+
+                    string? ans = StrPreserveSingleSpace(row, "answer");
+                    string? fin = StrPreserveSingleSpace(row, "answer_fin") ?? ans;
+                    string? orig = Str(row, "answer_origin");
+
+                    if (fin != null) r._fixedKeyToAnswerFin[fk] = fin;
+                    if (!string.IsNullOrEmpty(ans)) r._answerToFixedKey[ans] = fk;
+                    if (!string.IsNullOrEmpty(fin) && !r._answerFinToFixedKey.ContainsKey(fin)) r._answerFinToFixedKey[fin] = fk;
+
+                    // 접두어([...]_)가 붙지 않은 순수 응답만 origin 폴백 후보로 등록하되, 2개 이상의 fixed_key가 같은 origin을 공유하면 모호한 키로 격리
+                    if (!string.IsNullOrEmpty(orig))
+                    {
+                        bool isPrefixedRow = !string.IsNullOrEmpty(ans) && Regex.IsMatch(ans, @"^\[[^\]]*\]_");
+                        if (isPrefixedRow)
+                        {
+                            r._ambiguousOrigins.Add(orig);
+                            r._unambiguousOriginToFixedKey.Remove(orig);
+                        }
+                        else if (!r._ambiguousOrigins.Contains(orig))
+                        {
+                            if (r._unambiguousOriginToFixedKey.TryGetValue(orig, out var existingFk) && existingFk != fk)
+                            {
+                                r._ambiguousOrigins.Add(orig);
+                                r._unambiguousOriginToFixedKey.Remove(orig);
+                            }
+                            else
+                            {
+                                r._unambiguousOriginToFixedKey[orig] = fk;
+                            }
+                        }
+                    }
+                }
+
+                foreach (var mapRow in ParseArray(answerFixedKeyPnQnumJson).OfType<JObject>())
+                {
+                    string fk = Str(mapRow, "fixed_key") ?? "";
+                    string pid = mapRow["pid"]?.ToString()?.Trim() ?? "";
+                    string qn = mapRow["qnum"]?.ToString()?.Trim() ?? "";
+                    string pn = mapRow["projectnum"]?.ToString()?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(fk) || string.IsNullOrEmpty(pid)) continue;
+
+                    if (!string.IsNullOrEmpty(pn) && !string.IsNullOrEmpty(qn))
+                        r._pidQnumToFixedKey[$"{pn}|{qn}|{pid}"] = fk;
+                    if (!string.IsNullOrEmpty(qn))
+                        r._pidQnumToFixedKey[$"{qn}|{pid}"] = fk;
+                }
+
+                return r;
+            }
+
+            public (string fixedKey, string answerFin) Resolve(
+                string srcPn,
+                string srcQnum,
+                string pid,
+                string rawItemOrigin,
+                string? rawItemFin,
+                Dictionary<string, string>[]? rowJoinMaps)
+            {
+                string baseOrigin = rawItemOrigin?.TrimEnd() ?? "";
+                string baseFin;
+                if (rawItemFin != null)
+                {
+                    baseFin = (rawItemFin.Length >= 1 && rawItemFin.TrimEnd().Length == 0) ? " " : rawItemFin.TrimEnd();
+                }
+                else
+                {
+                    baseFin = baseOrigin;
+                }
+                if (baseOrigin.Length >= 1 && baseFin.Length == 0)
+                {
+                    baseFin = " ";
+                }
+
+                var (effectiveFin, hasPrefix) = NewOldJsonService.BuildPidPrefixedAnswer(pid, baseFin, rowJoinMaps);
+                var (effectiveOrigin, _) = NewOldJsonService.BuildPidPrefixedAnswer(pid, baseOrigin, rowJoinMaps);
+
+                string fixedKey = "";
+                if (!string.IsNullOrEmpty(effectiveFin) && _answerToFixedKey.TryGetValue(effectiveFin, out var fk1))
+                {
+                    fixedKey = fk1;
+                }
+                else if (!string.IsNullOrEmpty(effectiveOrigin) && _answerToFixedKey.TryGetValue(effectiveOrigin, out var fk2))
+                {
+                    fixedKey = fk2;
+                }
+                else if (!string.IsNullOrEmpty(pid) &&
+                         ((!string.IsNullOrEmpty(srcPn) && !string.IsNullOrEmpty(srcQnum) && _pidQnumToFixedKey.TryGetValue($"{srcPn}|{srcQnum}|{pid}", out var fk3)) ||
+                          (!string.IsNullOrEmpty(srcQnum) && _pidQnumToFixedKey.TryGetValue($"{srcQnum}|{pid}", out fk3))))
+                {
+                    // qnum_join이 해제되었는데 과거 answerfixedkeypnqnum이 남아 있는 경우 방지: hasPrefix 여부와 매핑된 answer의 접두어 유무가 일치할 때만 채택
+                    if (_fixedKeyToAnswerFin.TryGetValue(fk3, out var mappedText))
+                    {
+                        bool mappedHasPrefix = Regex.IsMatch(mappedText, @"^\[[^\]]*\]_");
+                        if (mappedHasPrefix == hasPrefix)
+                        {
+                            fixedKey = fk3;
+                        }
+                    }
+                    else
+                    {
+                        fixedKey = fk3;
+                    }
+                }
+
+                if (string.IsNullOrEmpty(fixedKey))
+                {
+                    if (!string.IsNullOrEmpty(effectiveFin) && _answerFinToFixedKey.TryGetValue(effectiveFin, out var fk4))
+                    {
+                        fixedKey = fk4;
+                    }
+                    else if (!hasPrefix)
+                    {
+                        if (!string.IsNullOrEmpty(baseFin) && _unambiguousOriginToFixedKey.TryGetValue(baseFin, out var fk5))
+                            fixedKey = fk5;
+                        else if (!string.IsNullOrEmpty(baseOrigin) && _unambiguousOriginToFixedKey.TryGetValue(baseOrigin, out var fk6))
+                            fixedKey = fk6;
+                    }
+                }
+
+                string resolvedFin = (!string.IsNullOrEmpty(fixedKey) && _fixedKeyToAnswerFin.TryGetValue(fixedKey, out var af))
+                    ? af
+                    : effectiveFin;
+
+                return (fixedKey, resolvedFin);
+            }
         }
 
         private static void Set(Dictionary<string, Dictionary<string, string?>> map, string fk, string cid, string? value)
@@ -1351,41 +1476,13 @@ namespace SurveyonApi.Services
             int syncedHDataCount = 0;
             try
             {
-                // 6-1. pn_in.answer_origin에서 cleanAnswer -> fixed_key 맵 생성
-                var keyToFixedKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                string? pninAnswerOriginStr = await _repo.GetPnInAnswerOriginAsync(pn, qnum, ct);
-                if (!string.IsNullOrWhiteSpace(pninAnswerOriginStr))
-                {
-                    try
-                    {
-                        var pninObj = JToken.Parse(pninAnswerOriginStr);
-                        JArray? originItems = null;
-                        if (pninObj is JArray oArr) originItems = oArr;
-                        else if (pninObj is JObject oObj)
-                        {
-                            originItems = (oObj[qnum] as JArray) ?? (oObj.Properties().FirstOrDefault()?.Value as JArray);
-                        }
-
-                        if (originItems != null)
-                        {
-                            foreach (var it in originItems.OfType<JObject>())
-                            {
-                                string ans = it["answer"]?.ToString() ?? it["answer_origin"]?.ToString() ?? "";
-                                string fk = it["fixed_key"]?.ToString() ?? "";
-                                if (!string.IsNullOrEmpty(fk))
-                                {
-                                    string clean = Regex.Replace(ans, @"^\[[^\]]*\]_", "");
-                                    keyToFixedKey[clean] = fk;
-                                    keyToFixedKey[ans] = fk;
-                                }
-                            }
-                        }
-                    }
-                    catch (Exception exOrigin)
-                    {
-                        _logger.LogWarning(exOrigin, "[SaveResponsesAsync] pn_in.answer_origin 파싱 경고 pn={Pn} qnum={Qnum}", pn, qnum);
-                    }
-                }
+                // 6-1. pn_in.answer_origin + answerfixedkeypnqnum 기반 PID별 1:1 fixed_key 해석기 생성
+                var metaForSync = await _repo.GetQuestionMetaAsync(pn, qnum, ct);
+                string targetPnForSync = !string.IsNullOrWhiteSpace(metaForSync?.merge_pn) ? metaForSync.merge_pn.Trim() : pn;
+                string targetQnumForSync = !string.IsNullOrWhiteSpace(metaForSync?.merge_qnum) ? metaForSync.merge_qnum.Trim() : qnum;
+                var pnInForSync = await _repo.GetPnInAsync(targetPnForSync, targetQnumForSync, ct)
+                               ?? ((targetPnForSync != pn || targetQnumForSync != qnum) ? await _repo.GetPnInAsync(pn, qnum, ct) : null);
+                var saveResolver = PnInFixedKeyResolver.Build(pnInForSync?.origin_items, pnInForSync?.answerfixedkeypnqnum);
 
                 // 6-2. 정제 완료된 finArray에서 fixed_key 및 cid별 코드/감성/재검토/날짜 딕셔너리 구축
                 var keylv123code = new Dictionary<string, Dictionary<string, string>>();
@@ -1459,16 +1556,17 @@ namespace SurveyonApi.Services
 
                         if (items == null) continue;
 
+                        var rowJoinMaps = NewOldJsonService.ParseQnumJoinMaps(
+                            originRow.qnum_join1, originRow.qnum_join2, originRow.qnum_join3, originRow.qnum_join4, originRow.qnum_join5);
+
                         foreach (var item in items.OfType<JObject>())
                         {
-                            string rowAnswerFin = item["answer_fin"]?.ToString() ?? item["answer_origin"]?.ToString() ?? item["answer"]?.ToString() ?? "";
+                            string rawItemOrigin = item["answer_origin"]?.ToString() ?? "";
+                            string? rawItemFin = item["answer_fin"]?.ToString() ?? item["answer"]?.ToString();
                             string pid = item["pid"]?.ToString()?.Trim() ?? "";
                             if (string.IsNullOrEmpty(pid)) continue;
 
-                            string cleanAnswer = Regex.Replace(rowAnswerFin, @"^\[[^\]]*\]_", "");
-                            string fixedKey = "";
-                            if (keyToFixedKey.TryGetValue(cleanAnswer, out var fk1)) fixedKey = fk1;
-                            else if (keyToFixedKey.TryGetValue(rowAnswerFin, out var fk2)) fixedKey = fk2;
+                            var (fixedKey, _) = saveResolver.Resolve(subPn, subQnum, pid, rawItemOrigin, rawItemFin, rowJoinMaps);
 
                             if (string.IsNullOrEmpty(fixedKey) || !keylv123code.ContainsKey(fixedKey)) continue;
 
@@ -1556,16 +1654,17 @@ namespace SurveyonApi.Services
 
                         if (items == null) continue;
 
+                        var rowJoinMapsDup = NewOldJsonService.ParseQnumJoinMaps(
+                            originRow.qnum_join1, originRow.qnum_join2, originRow.qnum_join3, originRow.qnum_join4, originRow.qnum_join5);
+
                         foreach (var item in items.OfType<JObject>())
                         {
-                            string rowAnswerFin = item["answer_fin"]?.ToString() ?? item["answer_origin"]?.ToString() ?? item["answer"]?.ToString() ?? "";
+                            string rawItemOrigin = item["answer_origin"]?.ToString() ?? "";
+                            string? rawItemFin = item["answer_fin"]?.ToString() ?? item["answer"]?.ToString();
                             string pid = item["pid"]?.ToString()?.Trim() ?? "";
                             if (string.IsNullOrEmpty(pid)) continue;
 
-                            string cleanAnswer = Regex.Replace(rowAnswerFin, @"^\[[^\]]*\]_", "");
-                            string fixedKey = "";
-                            if (keyToFixedKey.TryGetValue(cleanAnswer, out var fk1)) fixedKey = fk1;
-                            else if (keyToFixedKey.TryGetValue(rowAnswerFin, out var fk2)) fixedKey = fk2;
+                            var (fixedKey, _) = saveResolver.Resolve(subPn, subQnum, pid, rawItemOrigin, rawItemFin, rowJoinMapsDup);
 
                             if (string.IsNullOrEmpty(fixedKey) || !keylv123code.ContainsKey(fixedKey)) continue;
 
@@ -1922,9 +2021,8 @@ namespace SurveyonApi.Services
             var pidrecheckyn = new Dictionary<string, Dictionary<string, string>>();
             var diclb = new Dictionary<string, string[]>();
 
-            // 원본 응답 매칭용 사전 (번역 전/후 answer, answer_fin, answer_origin 모두 인덱싱하여 누락 방지)
-            var keyToFixedKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var keyToAnswerFin = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // 원본 응답 매칭용 해석기 (PID별 qnum_join1~5 접두어 및 answerfixedkeypnqnum 1:1 매칭)
+            var excelResolver = PnInFixedKeyResolver.Build(pnIn?.origin_items, pnIn?.answerfixedkeypnqnum);
 
             var lbItems = ParseArray(pnLb?.result_json).OfType<JObject>().ToList();
             foreach (var c in lbItems)
@@ -1991,15 +2089,6 @@ namespace SurveyonApi.Services
                     string answerRaw = StrPreserveSingleSpace(row, "answer") ?? "";
                     string answerFin = StrPreserveSingleSpace(row, "answer_fin") ?? answerRaw;
                     string fixedKey = Str(row, "fixed_key") ?? "";
-
-                    foreach (var cand in new[] { answerRaw, answerFin, answerOrigin })
-                    {
-                        if (!string.IsNullOrEmpty(cand))
-                        {
-                            keyToFixedKey[cand] = fixedKey;
-                            keyToAnswerFin[cand] = answerFin;
-                        }
-                    }
 
                     int rowcnt = pidlv123code.TryGetValue(fixedKey, out var codeDict) && codeDict.Count > 0 ? codeDict.Count : 1;
                     for (int cid = 1; cid <= rowcnt; cid++)
@@ -2126,24 +2215,19 @@ namespace SurveyonApi.Services
                     catch { }
                     if (items == null) continue;
 
+                    var rowJoinMaps = NewOldJsonService.ParseQnumJoinMaps(
+                        rowlist.qnum_join1, rowlist.qnum_join2, rowlist.qnum_join3, rowlist.qnum_join4, rowlist.qnum_join5);
+
                     foreach (var item in items.OfType<JObject>())
                     {
                         try
                         {
-                            string rawItemAnswerFin = item["answer_fin"]?.ToString() ?? "";
-                            string itemAnswerFin = (rawItemAnswerFin.Length >= 1 && rawItemAnswerFin.TrimEnd().Length == 0) ? " " : rawItemAnswerFin.TrimEnd();
-                            string itemAnswerOrigin = item["answer_origin"]?.ToString().TrimEnd() ?? "";
-                            string pid = item["pid"]?.ToString() ?? "";
+                            string? rawItemAnswerFin = item["answer_fin"]?.ToString() ?? item["answer"]?.ToString();
+                            string rawItemOrigin = item["answer_origin"]?.ToString() ?? "";
+                            string itemAnswerOrigin = rawItemOrigin.TrimEnd();
+                            string pid = item["pid"]?.ToString()?.Trim() ?? "";
 
-                            if (!keyToFixedKey.TryGetValue(itemAnswerFin, out var fixedKey) &&
-                                !keyToFixedKey.TryGetValue(itemAnswerOrigin, out fixedKey))
-                            {
-                                fixedKey = "";
-                            }
-
-                            string answerfin = keyToAnswerFin.TryGetValue(itemAnswerFin, out var af)
-                                ? af
-                                : (keyToAnswerFin.TryGetValue(itemAnswerOrigin, out af) ? af : itemAnswerFin);
+                            var (fixedKey, answerfin) = excelResolver.Resolve(srcPn, srcQnum, pid, rawItemOrigin, rawItemAnswerFin, rowJoinMaps);
 
                             if (!pidlv123code.ContainsKey(fixedKey))
                             {
@@ -2266,24 +2350,19 @@ namespace SurveyonApi.Services
                     catch { }
                     if (items == null) continue;
 
+                    var rowJoinMaps = NewOldJsonService.ParseQnumJoinMaps(
+                        rowlist.qnum_join1, rowlist.qnum_join2, rowlist.qnum_join3, rowlist.qnum_join4, rowlist.qnum_join5);
+
                     foreach (var item in items.OfType<JObject>())
                     {
                         try
                         {
-                            string rawItemAnswerFin = item["answer_fin"]?.ToString() ?? "";
-                            string itemAnswerFin = (rawItemAnswerFin.Length >= 1 && rawItemAnswerFin.TrimEnd().Length == 0) ? " " : rawItemAnswerFin.TrimEnd();
-                            string itemAnswerOrigin = item["answer_origin"]?.ToString().TrimEnd() ?? "";
-                            string pid = item["pid"]?.ToString() ?? "";
+                            string? rawItemAnswerFin = item["answer_fin"]?.ToString() ?? item["answer"]?.ToString();
+                            string rawItemOrigin = item["answer_origin"]?.ToString() ?? "";
+                            string itemAnswerOrigin = rawItemOrigin.TrimEnd();
+                            string pid = item["pid"]?.ToString()?.Trim() ?? "";
 
-                            if (!keyToFixedKey.TryGetValue(itemAnswerFin, out var fixedKey) &&
-                                !keyToFixedKey.TryGetValue(itemAnswerOrigin, out fixedKey))
-                            {
-                                fixedKey = "";
-                            }
-
-                            string answerfin = keyToAnswerFin.TryGetValue(itemAnswerFin, out var af)
-                                ? af
-                                : (keyToAnswerFin.TryGetValue(itemAnswerOrigin, out af) ? af : itemAnswerFin);
+                            var (fixedKey, answerfin) = excelResolver.Resolve(srcPn, srcQnum, pid, rawItemOrigin, rawItemAnswerFin, rowJoinMaps);
 
                             if (!pidlv123code.ContainsKey(fixedKey))
                             {
