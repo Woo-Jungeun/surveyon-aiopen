@@ -707,6 +707,9 @@ namespace SurveyonApi.Controllers
                     Console.WriteLine($"[ExcelEnter] NewOldCheck warning: {exNewOld.Message}");
                 }
 
+                // 최초 엑셀 오픈데이터 등록('분석') 문항들에 대해 HData.surveyon_variables.is_ai_opened = true 즉시 반영
+                await _mainRepository.SyncSurveyonVariablesAiOpenedAsync(projectnum, ct);
+
                 return await ReturnResponse("777", new JObject { ["message"] = "엑셀 오픈데이터가 성공적으로 등록되었습니다." });
             }
             catch (Exception ex)

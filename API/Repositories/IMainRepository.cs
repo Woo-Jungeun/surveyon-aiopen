@@ -105,6 +105,9 @@ namespace SurveyonApi.Repositories
     /// <summary>선택된 문항들의 question_fin 일괄/개별 편집 업데이트</summary>
     Task<bool> BatchUpdateQuestionFinAsync(string mergePn, Dictionary<string, string> finMap, CancellationToken ct = default);
 
+    /// <summary>project_list.useyn('분석'/'제외') 현재 상태 기준으로 HData.surveyon_variables.is_ai_opened(true/false) 즉시 동기화</summary>
+    Task SyncSurveyonVariablesAiOpenedAsync(string projectnum, CancellationToken ct = default, IEnumerable<string>? extraInactiveQnums = null);
+
     /// <summary>조사DB(SqlServer_answer/SqlServerqm_answer) vs 설문온DB(Postgresqm) vs 오픈등록수 3원 비교 및 차이 PID 분석</summary>
     Task<(bool isManual, int surveyCount, int surveyonCount, int openRegisteredCount, int aiWaitCount, List<string> onlyInSurvey, List<string> onlyInSurveyon, List<string> unregisteredOpen, List<string> onlyInOpen)> GetCompletedPidDiffAsync(string projectnum, string servername = "", CancellationToken ct = default);
 

@@ -97,6 +97,7 @@ namespace SurveyonApi.Models
         public string? ev { get; set; }
         public string? duplicate_answer { get; set; }
         public string? lvcode { get; set; }
+        public string? mode { get; set; }
         public Newtonsoft.Json.Linq.JToken? data { get; set; }
     }
 

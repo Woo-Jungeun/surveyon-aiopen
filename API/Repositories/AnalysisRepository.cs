@@ -797,15 +797,29 @@ namespace SurveyonApi.Repositories
 
                 if (targets.Count > 0)
                 {
+                    string[] targetsLower = targets
+                        .Where(t => !string.IsNullOrWhiteSpace(t))
+                        .Select(t => t.Trim().ToLowerInvariant())
+                        .Distinct()
+                        .ToArray();
+
                     const string updateVarSql = @"
                         UPDATE public.surveyon_variables
                         SET is_ai_opened = true,
                             updated_at = NOW()
-                        WHERE pn = @pn 
-                          AND (c_question_variable = ANY(@targets) 
-                               OR s_question_variable = ANY(@targets) 
-                               OR open_rule = ANY(@targets))";
-                    await _db.ExecuteAsync(updateVarSql, new { pn, targets = targets.ToArray() }, "Postgreshdata", ct);
+                        WHERE pn = @pn
+                          AND LOWER(COALESCE(c_question_variable, '')) <> 'pid'
+                          AND is_ai_opened IS DISTINCT FROM true
+                          AND (
+                              LOWER(COALESCE(c_question_variable, '')) = ANY(@targetsLower)
+                              OR LOWER(COALESCE(s_question_variable, '')) = ANY(@targetsLower)
+                              OR EXISTS (
+                                  SELECT 1
+                                  FROM unnest(regexp_split_to_array(LOWER(COALESCE(open_rule, '')), '\s*,\s*')) AS tok
+                                  WHERE tok <> '' AND tok = ANY(@targetsLower)
+                              )
+                          )";
+                    await _db.ExecuteAsync(updateVarSql, new { pn, targetsLower }, "Postgreshdata", ct);
                 }
 
                 _logger.LogInformation("[SyncHDataAnswerAndVariablesAsync] HData surveyon_answer 동기화 완료 pn={Pn} mergeQnum={MergeQnum} subQnums={SubQnums} count={Count}",

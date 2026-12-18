@@ -39,7 +39,7 @@ namespace SurveyonApi.Services
         Task<ExcelCodePreviewResult> PreviewUploadedExcelCodesAsync(IFormFile file, string pn, string qnum, CancellationToken ct = default);
         Task<List<AnalysisImportProjectItem>> SearchImportProjectsAsync(string search, CancellationToken ct = default);
         Task<JArray> GetImportCodesAsync(string targetPn, string targetQnum, CancellationToken ct = default);
-        Task<(bool ok, int addedCount, int duplicateCount)> ApplyImportCodesAsync(string pn, string qnum, JArray selectedCodes, CancellationToken ct = default);
+        Task<(bool ok, int addedCount, int duplicateCount)> ApplyImportCodesAsync(string pn, string qnum, JArray selectedCodes, CancellationToken ct = default, string? mode = null);
     }
 
     public class AnalysisService : IAnalysisService
@@ -1177,6 +1177,10 @@ namespace SurveyonApi.Services
             {
                 return (false, "701", "저장할 보기 데이터가 없습니다.", 0);
             }
+
+            var meta = await _repo.GetQuestionMetaAsync(pn, qnum, ct);
+            if (!string.IsNullOrWhiteSpace(meta?.merge_pn)) pn = meta.merge_pn.Trim();
+            if (!string.IsNullOrWhiteSpace(meta?.merge_qnum)) qnum = meta.merge_qnum.Trim();
 
             // 1. 유효성 검사 (코드 중복 및 빈값 검사 -> 오류코드 762)
             var seenCodes = new HashSet<string>();
@@ -2984,23 +2988,24 @@ namespace SurveyonApi.Services
                     headersAtRow.Add((c, NormalizeExcelHeader(sheet.Cells[r, c].StringValue)));
                 }
 
-                bool isLegacySampleFormat = headersAtRow.Any(x => x.h == "소분류") && headersAtRow.Any(x => x.h == "lv3");
+                bool isLegacySampleFormat = headersAtRow.Any(x => x.h == "소분류" || x.h == "소분류명" || x.h.StartsWith("소분류("))
+                                         && headersAtRow.Any(x => x.h == "lv3");
                 foreach (var (c, h) in headersAtRow)
                 {
                     if (isLegacySampleFormat)
                     {
                         if (h == "lv1") lv1codeCol = c;
-                        else if (h == "대분류") lv1Col = c;
+                        else if (h == "대분류" || h == "대분류명" || h.StartsWith("대분류(")) lv1Col = c;
                         else if (h == "lv2") lv2codeCol = c;
-                        else if (h == "중분류") lv2Col = c;
+                        else if (h == "중분류" || h == "중분류명" || h.StartsWith("중분류(")) lv2Col = c;
                         else if (h == "lv3") codeCol = c;
-                        else if (h == "소분류") lv3Col = c;
+                        else if (h == "소분류" || h == "소분류명" || h.StartsWith("소분류(")) lv3Col = c;
                         else if (h.Contains("보기유형")) typeCol = c;
                     }
                     else
                     {
                         if (h == "소분류" || h.Contains("소분류명") || h.Contains("보기명") || h == "라벨" || h == "label") lv3Col = c;
-                        else if (h.Contains("소분류코드") || h == "lv123code" || h == "코드" || h == "code" || (h == "lv3" && lv3Col >= 0)) codeCol = c;
+                        else if (h.Contains("소분류코드") || h == "lv123code" || h == "코드" || h == "code" || h == "lv3") codeCol = c;
                         else if (h.Contains("대분류코드") || h == "lv1code" || h == "lv1") lv1codeCol = c;
                         else if (h.Contains("대분류명") || (h.Contains("대분류") && !h.Contains("코드"))) lv1Col = c;
                         else if (h.Contains("중분류코드") || h == "lv2code" || h == "lv2") lv2codeCol = c;
@@ -3117,49 +3122,231 @@ namespace SurveyonApi.Services
             }
         }
 
-        public async Task<(bool ok, int addedCount, int duplicateCount)> ApplyImportCodesAsync(string pn, string qnum, JArray selectedCodes, CancellationToken ct = default)
+        public async Task<(bool ok, int addedCount, int duplicateCount)> ApplyImportCodesAsync(
+            string pn, string qnum, JArray selectedCodes, CancellationToken ct = default, string? mode = null)
         {
             if (selectedCodes == null || selectedCodes.Count == 0)
                 return (false, 0, 0);
 
+            var meta = await _repo.GetQuestionMetaAsync(pn, qnum, ct);
+            if (!string.IsNullOrWhiteSpace(meta?.merge_pn)) pn = meta.merge_pn.Trim();
+            if (!string.IsNullOrWhiteSpace(meta?.merge_qnum)) qnum = meta.merge_qnum.Trim();
+
+            static bool IsNumericCode(string? s)
+            {
+                if (string.IsNullOrWhiteSpace(s)) return false;
+                return int.TryParse(s.Trim(), out _);
+            }
+
+            var incomingObjects = selectedCodes.OfType<JObject>().ToList();
+            if (incomingObjects.Count == 0)
+                return (false, 0, 0);
+
+            // 1. 프론트 엑셀 파서 헤더 매핑 반전 감지 (HR_Sample3.xlsx: lv3 열에 숫자코드, 소분류 열에 보기명이 있어 lv3 <-> lv123code가 뒤집혀 들어오는 현상 자동 보정)
+            int swappedLv3Cnt = incomingObjects.Count(o =>
+                IsNumericCode(o["lv3"]?.ToString()) &&
+                !string.IsNullOrWhiteSpace(o["lv123code"]?.ToString()) &&
+                !IsNumericCode(o["lv123code"]?.ToString()));
+            int normalLv3Cnt = incomingObjects.Count(o =>
+                IsNumericCode(o["lv123code"]?.ToString()) &&
+                !string.IsNullOrWhiteSpace(o["lv3"]?.ToString()) &&
+                !IsNumericCode(o["lv3"]?.ToString()));
+            bool swapAllLv3 = swappedLv3Cnt > 0 && normalLv3Cnt == 0;
+
+            int swappedLv2Cnt = incomingObjects.Count(o =>
+                IsNumericCode(o["lv2"]?.ToString()) &&
+                !string.IsNullOrWhiteSpace(o["lv2code"]?.ToString()) &&
+                !IsNumericCode(o["lv2code"]?.ToString()));
+            int normalLv2Cnt = incomingObjects.Count(o =>
+                IsNumericCode(o["lv2code"]?.ToString()) &&
+                !string.IsNullOrWhiteSpace(o["lv2"]?.ToString()) &&
+                !IsNumericCode(o["lv2"]?.ToString()));
+            bool swapAllLv2 = swappedLv2Cnt > 0 && normalLv2Cnt == 0;
+
+            int swappedLv1Cnt = incomingObjects.Count(o =>
+                IsNumericCode(o["lv1"]?.ToString()) &&
+                !string.IsNullOrWhiteSpace(o["lv1code"]?.ToString()) &&
+                !IsNumericCode(o["lv1code"]?.ToString()));
+            int normalLv1Cnt = incomingObjects.Count(o =>
+                IsNumericCode(o["lv1code"]?.ToString()) &&
+                !string.IsNullOrWhiteSpace(o["lv1"]?.ToString()) &&
+                !IsNumericCode(o["lv1"]?.ToString()));
+            bool swapAllLv1 = swappedLv1Cnt > 0 && normalLv1Cnt == 0;
+
+            // 2. 기본 동작: 전체 덮어쓰기 (엑셀 업로드 및 타 프로젝트 보기 가져오기 모두 기존 보기를 교체하되, 명시적으로 mode="merge"가 전달된 경우에만 병합)
+            string modeNorm = (mode ?? "").Trim().ToLowerInvariant();
+            bool isOverwrite = modeNorm != "merge";
+
             var currentCodes = await BuildCodesAsync(pn, qnum, ct);
-            var existCodeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var existByCode = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
             foreach (var c in currentCodes.OfType<JObject>())
             {
-                string code = c["lv123code"]?.ToString()?.Trim() ?? "";
-                if (!string.IsNullOrEmpty(code)) existCodeSet.Add(code);
+                string cCode = c["lv123code"]?.ToString()?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(cCode) && !existByCode.ContainsKey(cCode))
+                {
+                    existByCode[cCode] = c;
+                }
+            }
+
+            static JObject BuildCleanCodeObject(
+                JObject item,
+                string targetQnum,
+                bool swapLv1,
+                bool swapLv2,
+                bool swapLv3,
+                JObject? existingObj)
+            {
+                string rawCode = item["lv123code"]?.ToString()?.Trim() ?? "";
+                string rawLv3 = item["lv3"]?.ToString()?.Trim() ?? "";
+                if (swapLv3 || (IsNumericCode(rawLv3) && !string.IsNullOrEmpty(rawCode) && !IsNumericCode(rawCode)))
+                {
+                    (rawCode, rawLv3) = (rawLv3, rawCode);
+                }
+
+                string rawLv2Code = item["lv2code"]?.ToString()?.Trim() ?? "";
+                string rawLv2 = item["lv2"]?.ToString()?.Trim() ?? "";
+                if (swapLv2 || (IsNumericCode(rawLv2) && !string.IsNullOrEmpty(rawLv2Code) && !IsNumericCode(rawLv2Code)))
+                {
+                    (rawLv2Code, rawLv2) = (rawLv2, rawLv2Code);
+                }
+
+                string rawLv1Code = item["lv1code"]?.ToString()?.Trim() ?? "";
+                string rawLv1 = item["lv1"]?.ToString()?.Trim() ?? "";
+                if (swapLv1 || (IsNumericCode(rawLv1) && !string.IsNullOrEmpty(rawLv1Code) && !IsNumericCode(rawLv1Code)))
+                {
+                    (rawLv1Code, rawLv1) = (rawLv1, rawLv1Code);
+                }
+
+                string rawExGubun = item["ex_gubun"]?.ToString()?.Trim() ?? "";
+                bool? rawIsLock = item["is_lock"]?.Value<bool>();
+                string rawEditable = item["is_editable"]?.ToString()?.Trim() ?? "";
+
+                bool isLock = rawEditable == "불가"
+                           || (rawEditable != "가능" && (rawIsLock == true || rawExGubun == "survey" || rawExGubun.Contains("수정불가")));
+                string exGubun = isLock ? "설문(수정불가)" : "분석(수정가능)";
+                string gubunName = item["gubun_name"]?.ToString()?.Trim() ?? "";
+                if (string.IsNullOrEmpty(gubunName))
+                {
+                    gubunName = isLock ? "설문 보기" : "자동분석 보기";
+                }
+
+                string lv321 = item["lv321code"]?.ToString()?.Trim()
+                            ?? existingObj?["lv321code"]?.ToString()?.Trim()
+                            ?? "";
+
+                var cleanObj = new JObject
+                {
+                    ["qnum"] = targetQnum,
+                    ["lv1"] = rawLv1,
+                    ["lv1code"] = rawLv1Code,
+                    ["lv2"] = rawLv2,
+                    ["lv2code"] = rawLv2Code,
+                    ["lv3"] = rawLv3,
+                    ["lv123code"] = rawCode,
+                    ["ex_gubun"] = exGubun,
+                    ["gubun_name"] = gubunName,
+                    ["is_editable"] = isLock ? "불가" : "가능",
+                    ["is_lock"] = isLock
+                };
+                if (!string.IsNullOrEmpty(lv321))
+                {
+                    cleanObj["lv321code"] = lv321;
+                }
+
+                return cleanObj;
             }
 
             int addedCount = 0;
             int duplicateCount = 0;
-            var finalArray = new JArray(currentCodes);
+            var finalArray = new JArray();
 
-            foreach (var item in selectedCodes.OfType<JObject>())
+            if (isOverwrite)
             {
-                string code = item["lv123code"]?.ToString()?.Trim() ?? "";
-                if (string.IsNullOrEmpty(code)) continue;
+                // 엑셀 업로드: 기존 잔여/오류 보기를 비우고 업로드된 보기 목록으로 전체 덮어쓰기 (동일 코드의 기존 lv321code는 계승)
+                var seenInUpload = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in incomingObjects)
+                {
+                    var normalized = BuildCleanCodeObject(item, qnum, swapAllLv1, swapAllLv2, swapAllLv3, null);
+                    string code = normalized["lv123code"]?.ToString()?.Trim() ?? "";
+                    string lv3 = normalized["lv3"]?.ToString()?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(lv3)) continue;
 
-                if (existCodeSet.Contains(code))
-                {
-                    duplicateCount++;
-                }
-                else
-                {
-                    existCodeSet.Add(code);
-                    var newItem = new JObject(item);
-                    if (!newItem.ContainsKey("ex_gubun")) newItem["ex_gubun"] = "자동분석";
-                    if (!newItem.ContainsKey("is_lock")) newItem["is_lock"] = false;
-                    finalArray.Add(newItem);
+                    if (existByCode.TryGetValue(code, out var prevObj))
+                    {
+                        string prevLv321 = prevObj["lv321code"]?.ToString()?.Trim() ?? "";
+                        if (!string.IsNullOrEmpty(prevLv321))
+                        {
+                            normalized["lv321code"] = prevLv321;
+                        }
+                    }
+
+                    if (!seenInUpload.Add(code))
+                    {
+                        duplicateCount++;
+                        continue;
+                    }
+
+                    finalArray.Add(normalized);
                     addedCount++;
                 }
-            }
 
-            if (addedCount > 0)
+                if (finalArray.Count == 0)
+                    return (false, 0, duplicateCount);
+
+                var (saved, _, _, _) = await SaveCodesAsync(pn, qnum, finalArray, ct);
+                return (saved, addedCount, duplicateCount);
+            }
+            else
             {
-                await SaveCodesAsync(pn, qnum, finalArray, ct);
-            }
+                // 타 프로젝트 보기 가져오기: 기존 보기 유지 + 신규 코드 추가 (동일 코드는 새 보기명으로 갱신)
+                var mergedList = currentCodes.OfType<JObject>().Select(c => new JObject(c)).ToList();
+                var indexByCode = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < mergedList.Count; i++)
+                {
+                    string cCode = mergedList[i]["lv123code"]?.ToString()?.Trim() ?? "";
+                    if (!string.IsNullOrEmpty(cCode) && !indexByCode.ContainsKey(cCode))
+                    {
+                        indexByCode[cCode] = i;
+                    }
+                }
 
-            return (true, addedCount, duplicateCount);
+                bool anyChanged = false;
+                foreach (var item in incomingObjects)
+                {
+                    var normalized = BuildCleanCodeObject(item, qnum, swapAllLv1, swapAllLv2, swapAllLv3, null);
+                    string code = normalized["lv123code"]?.ToString()?.Trim() ?? "";
+                    string lv3 = normalized["lv3"]?.ToString()?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(lv3)) continue;
+
+                    if (indexByCode.TryGetValue(code, out int existIdx))
+                    {
+                        duplicateCount++;
+                        string prevLv321 = mergedList[existIdx]["lv321code"]?.ToString()?.Trim() ?? "";
+                        if (!string.IsNullOrEmpty(prevLv321))
+                        {
+                            normalized["lv321code"] = prevLv321;
+                        }
+                        mergedList[existIdx] = normalized;
+                        anyChanged = true;
+                    }
+                    else
+                    {
+                        indexByCode[code] = mergedList.Count;
+                        mergedList.Add(normalized);
+                        addedCount++;
+                        anyChanged = true;
+                    }
+                }
+
+                if (anyChanged && mergedList.Count > 0)
+                {
+                    foreach (var m in mergedList) finalArray.Add(m);
+                    var (saved, _, _, _) = await SaveCodesAsync(pn, qnum, finalArray, ct);
+                    return (saved, addedCount, duplicateCount);
+                }
+
+                return (true, addedCount, duplicateCount);
+            }
         }
     }
 }

@@ -600,7 +600,7 @@ namespace SurveyonApi.Controllers
 
             try
             {
-                var (ok, added, dup) = await _service.ApplyImportCodesAsync(pn, qnum, arr, HttpContext.RequestAborted);
+                var (ok, added, dup) = await _service.ApplyImportCodesAsync(pn, qnum, arr, HttpContext.RequestAborted, req.mode);
                 return Ok(new { ok, addedCount = added, duplicateCount = dup });
             }
             catch (Exception ex)

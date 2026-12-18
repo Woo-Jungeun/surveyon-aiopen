@@ -1521,12 +1521,17 @@ namespace SurveyonApi.Repositories
 
                 DataTable targetDt = await _postgreLib.ExecuteQueryAsync(selectSql, selectParams, "Postgres", ct);
                 
+                var deletedRawQnums = new HashSet<string>(targetQnums, StringComparer.OrdinalIgnoreCase);
                 var pnInQnumsToDelete = new HashSet<string>(targetQnums, StringComparer.OrdinalIgnoreCase);
                 foreach (DataRow row in targetDt.Rows)
                 {
                     var q = row["qnum"]?.ToString();
                     var mq = row["merge_qnum"]?.ToString();
-                    if (!string.IsNullOrWhiteSpace(q)) pnInQnumsToDelete.Add(q);
+                    if (!string.IsNullOrWhiteSpace(q))
+                    {
+                        deletedRawQnums.Add(q);
+                        pnInQnumsToDelete.Add(q);
+                    }
                     if (!string.IsNullOrWhiteSpace(mq)) pnInQnumsToDelete.Add(mq);
                 }
 
@@ -1558,6 +1563,8 @@ namespace SurveyonApi.Repositories
 
                     await _postgreLib.ExecuteNonQueryAsync(deletePnInSql, deletePnInParams, "Postgres", ct);
                 }
+
+                await SyncSurveyonVariablesAiOpenedAsync(projectnum, ct, deletedRawQnums);
 
                 return true;
             }
@@ -2336,6 +2343,9 @@ namespace SurveyonApi.Repositories
             {
                 Console.WriteLine($"[InsertOpenDataAsync] NewOldCheck warning: {exNewOld.Message}");
             }
+
+            // [9단계] 최초 오픈데이터 등록('분석') 문항들에 대해 HData.surveyon_variables.is_ai_opened = true 즉시 반영
+            await SyncSurveyonVariablesAiOpenedAsync(projectnum, ct);
 
             return (true, addedQCount, updatedQCount, addedPidCount);
         }
@@ -3166,6 +3176,7 @@ namespace SurveyonApi.Repositories
             try
             {
                 await _postgreLib.ExecuteNonQueryAsync(sql, parameters, "Postgres", ct);
+                await SyncSurveyonVariablesAiOpenedAsync(projectnum, ct);
                 return true;
             }
             catch
@@ -4391,6 +4402,16 @@ namespace SurveyonApi.Repositories
             try
             {
                 await _postgreLib.ExecuteNonQueryAsync(sql, parameters, "Postgres", ct);
+                if (string.Equals(columnName, "useYN", StringComparison.OrdinalIgnoreCase))
+                {
+                    const string sqlFindPn = "SELECT COALESCE(NULLIF(TRIM(merge_pn), ''), TRIM(projectnum)) AS pn FROM public.project_list WHERE id = @qid LIMIT 1";
+                    var dtPn = await _postgreLib.ExecuteQueryAsync(sqlFindPn, new List<NpgsqlParameter> { new("@qid", int.Parse(qid)) }, "Postgres", ct);
+                    string resolvedPn = dtPn != null && dtPn.Rows.Count > 0 ? (dtPn.Rows[0]["pn"]?.ToString()?.Trim() ?? "") : "";
+                    if (!string.IsNullOrEmpty(resolvedPn))
+                    {
+                        await SyncSurveyonVariablesAiOpenedAsync(resolvedPn, ct);
+                    }
+                }
                 return true;
             }
             catch (Exception ex)
@@ -4418,6 +4439,10 @@ namespace SurveyonApi.Repositories
             try
             {
                 await _postgreLib.ExecuteNonQueryAsync(sql, parameters, "Postgres", ct);
+                if (string.Equals(columnName, "useYN", StringComparison.OrdinalIgnoreCase))
+                {
+                    await SyncSurveyonVariablesAiOpenedAsync(mergePn, ct);
+                }
                 return true;
             }
             catch (Exception ex)
@@ -4445,6 +4470,10 @@ namespace SurveyonApi.Repositories
             try
             {
                 await _postgreLib.ExecuteNonQueryAsync(sql, parameters, "Postgres", ct);
+                if (string.Equals(columnName, "useYN", StringComparison.OrdinalIgnoreCase))
+                {
+                    await SyncSurveyonVariablesAiOpenedAsync(mergePn, ct);
+                }
                 return true;
             }
             catch (Exception ex)
@@ -4489,12 +4518,170 @@ namespace SurveyonApi.Repositories
             try
             {
                 await _postgreLib.ExecuteNonQueryAsync(sql, parameters, "Postgres", ct);
+                if (string.Equals(columnName, "useYN", StringComparison.OrdinalIgnoreCase))
+                {
+                    await SyncSurveyonVariablesAiOpenedAsync(mergePn, ct);
+                }
                 return true;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[MainRepository.BulkUpdateQuestionColumnAsync] Error: {ex.Message}");
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// public.project_list.useyn('분석'/'제외') 현재 상태 기준으로 HData.surveyon_variables.is_ai_opened(true/false) 즉시 동기화
+        /// - 하나의 surveyon_variables 행(open_rule = 'q340_op1,q340_op2' 등)에 여러 오픈변수가 연결된 경우,
+        ///   하위 오픈문항 중 하나라도 '분석'이면 true, 연결된 오픈문항이 전부 '제외'(또는 삭제)일 때만 false 반영
+        /// </summary>
+        public async Task SyncSurveyonVariablesAiOpenedAsync(
+            string projectnum,
+            CancellationToken ct = default,
+            IEnumerable<string>? extraInactiveQnums = null)
+        {
+            if (string.IsNullOrWhiteSpace(projectnum)) return;
+            string cleanPn = projectnum.Trim();
+
+            try
+            {
+                const string sqlPl = @"
+                    SELECT projectnum, qnum, qnum_text, useyn
+                    FROM public.project_list
+                    WHERE merge_pn = @pn OR projectnum = @pn";
+
+                var dtPl = await _postgreLib.ExecuteQueryAsync(
+                    sqlPl,
+                    new List<NpgsqlParameter> { new("@pn", cleanPn) },
+                    "Postgres",
+                    ct);
+
+                var activeByPn = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                var inactiveByPn = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+                void EnsurePnSets(string subPn)
+                {
+                    if (!activeByPn.ContainsKey(subPn))
+                        activeByPn[subPn] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (!inactiveByPn.ContainsKey(subPn))
+                        inactiveByPn[subPn] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                }
+
+                EnsurePnSets(cleanPn);
+
+                if (dtPl != null)
+                {
+                    foreach (DataRow r in dtPl.Rows)
+                    {
+                        string subPn = r["projectnum"]?.ToString()?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(subPn)) subPn = cleanPn;
+                        EnsurePnSets(subPn);
+
+                        string qnum = r["qnum"]?.ToString()?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(qnum))
+                            qnum = r["qnum_text"]?.ToString()?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(qnum) || string.Equals(qnum, "pid", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        string useyn = r["useyn"]?.ToString()?.Trim() ?? "";
+                        bool isActive = useyn == "분석" || useyn == "1" || useyn == "머지" || useyn == "포함";
+
+                        if (isActive)
+                            activeByPn[subPn].Add(qnum.ToLowerInvariant());
+                        else
+                            inactiveByPn[subPn].Add(qnum.ToLowerInvariant());
+                    }
+                }
+
+                if (extraInactiveQnums != null)
+                {
+                    foreach (var eq in extraInactiveQnums)
+                    {
+                        string q = eq?.Trim() ?? "";
+                        if (string.IsNullOrEmpty(q) || string.Equals(q, "pid", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        string qLower = q.ToLowerInvariant();
+                        foreach (var subPn in inactiveByPn.Keys.ToList())
+                        {
+                            if (!activeByPn[subPn].Contains(qLower))
+                            {
+                                inactiveByPn[subPn].Add(qLower);
+                            }
+                        }
+                    }
+                }
+
+                const string sqlSetTrue = @"
+                    UPDATE public.surveyon_variables
+                    SET is_ai_opened = true,
+                        updated_at = NOW()
+                    WHERE pn = @pn
+                      AND LOWER(COALESCE(c_question_variable, '')) <> 'pid'
+                      AND is_ai_opened IS DISTINCT FROM true
+                      AND (
+                          LOWER(COALESCE(c_question_variable, '')) = ANY(@activeLower)
+                          OR LOWER(COALESCE(s_question_variable, '')) = ANY(@activeLower)
+                          OR EXISTS (
+                              SELECT 1
+                              FROM unnest(regexp_split_to_array(LOWER(COALESCE(open_rule, '')), '\s*,\s*')) AS tok
+                              WHERE tok <> '' AND tok = ANY(@activeLower)
+                          )
+                      )";
+
+                const string sqlSetFalse = @"
+                    UPDATE public.surveyon_variables
+                    SET is_ai_opened = false,
+                        updated_at = NOW()
+                    WHERE pn = @pn
+                      AND is_ai_opened IS DISTINCT FROM false
+                      AND (
+                          LOWER(COALESCE(c_question_variable, '')) = ANY(@inactiveLower)
+                          OR LOWER(COALESCE(s_question_variable, '')) = ANY(@inactiveLower)
+                          OR EXISTS (
+                              SELECT 1
+                              FROM unnest(regexp_split_to_array(LOWER(COALESCE(open_rule, '')), '\s*,\s*')) AS tok
+                              WHERE tok <> '' AND tok = ANY(@inactiveLower)
+                          )
+                      )
+                      AND NOT (
+                          LOWER(COALESCE(c_question_variable, '')) = ANY(@activeLower)
+                          OR LOWER(COALESCE(s_question_variable, '')) = ANY(@activeLower)
+                          OR EXISTS (
+                              SELECT 1
+                              FROM unnest(regexp_split_to_array(LOWER(COALESCE(open_rule, '')), '\s*,\s*')) AS tok
+                              WHERE tok <> '' AND tok = ANY(@activeLower)
+                          )
+                      )";
+
+                foreach (var subPn in activeByPn.Keys)
+                {
+                    string[] activeArr = activeByPn[subPn].ToArray();
+                    string[] inactiveArr = inactiveByPn[subPn].Where(q => !activeByPn[subPn].Contains(q)).ToArray();
+
+                    if (activeArr.Length > 0)
+                    {
+                        await _postgreLib.ExecuteNonQueryAsync(sqlSetTrue, new List<NpgsqlParameter>
+                        {
+                            new("@pn", subPn),
+                            new("@activeLower", activeArr)
+                        }, "Postgreshdata", ct);
+                    }
+
+                    if (inactiveArr.Length > 0)
+                    {
+                        await _postgreLib.ExecuteNonQueryAsync(sqlSetFalse, new List<NpgsqlParameter>
+                        {
+                            new("@pn", subPn),
+                            new("@inactiveLower", inactiveArr),
+                            new("@activeLower", activeArr)
+                        }, "Postgreshdata", ct);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[SyncSurveyonVariablesAiOpenedAsync] Warning pn={cleanPn}: {ex.Message}");
             }
         }
 
