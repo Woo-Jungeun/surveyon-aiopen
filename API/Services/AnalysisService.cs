@@ -48,12 +48,14 @@ namespace SurveyonApi.Services
         public const string AddMergeText = "응답데이터의  \"[문자열]_ \"의 규칙을 가지고 있는 내용은 다른 문항의 응답을 머지한 값이므로 참고만 해서 카테고리 분류해줘.";
 
         private readonly IAnalysisRepository _repo;
+        private readonly IMainRepository _mainRepo;
         private readonly IQueueSendingService _queueService;
         private readonly ILogger<AnalysisService> _logger;
 
-        public AnalysisService(IAnalysisRepository repo, IQueueSendingService queueService, ILogger<AnalysisService> logger)
+        public AnalysisService(IAnalysisRepository repo, IMainRepository mainRepo, IQueueSendingService queueService, ILogger<AnalysisService> logger)
         {
             _repo = repo;
+            _mainRepo = mainRepo;
             _queueService = queueService;
             _logger = logger;
         }
@@ -1273,6 +1275,7 @@ namespace SurveyonApi.Services
             string newResultJson = codesArray.ToString(Newtonsoft.Json.Formatting.None);
 
             // 3. 이전 보기와 비교하여 응답자 데이터(pn_in)에 변경 사항 자동 전파 (ApplyChangesToAnswer)
+            bool responsesPropagated = false;
             var lbBefore = await _repo.GetPnLbAsync(pn, qnum, ct);
             string beforeJson = lbBefore?.result_json ?? "";
 
@@ -1294,6 +1297,7 @@ namespace SurveyonApi.Services
                         {
                             var updatedArr = JArray.Parse(updatedAnswerJson);
                             await SaveResponsesAsync(pn, qnum, "n", updatedArr, ct);
+                            responsesPropagated = true;
                         }
                         catch (Exception ex)
                         {
@@ -1314,6 +1318,12 @@ namespace SurveyonApi.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "[SaveCodesAsync] HData surveyon_labels 동기화 중 오류 pn={Pn} qnum={Qnum}", pn, qnum);
+            }
+
+            // 6. 과거 어긋난 데이터 자동 보정: 프로젝트 전체 project_list.useyn 기준 HData.surveyon_variables.is_ai_opened 일괄 동기화
+            if (!responsesPropagated)
+            {
+                await _mainRepo.SyncSurveyonVariablesAiOpenedAsync(pn, ct);
             }
 
             return (affected > 0, "777", "정상 저장되었습니다.", codesArray.Count);
@@ -1755,6 +1765,9 @@ namespace SurveyonApi.Services
                     syncedHDataCount = await _repo.SyncHDataAnswerAndVariablesAsync(pn, mergeQnum, subQnums, pidSubQnumMap, ct);
                 }
 
+                // 6-6. 과거 어긋난 데이터 자동 보정: 프로젝트 전체 project_list.useyn 기준 HData.surveyon_variables.is_ai_opened 일괄 동기화
+                await _mainRepo.SyncSurveyonVariablesAiOpenedAsync(targetPnForSync, ct);
+
                 _logger.LogInformation("[SaveResponsesAsync] 저장 완료 pn={Pn} qnum={Qnum} count={Count} queueCount={QueueCount} hdataCount={HdataCount}",
                     pn, qnum, finArray.Count, sentQueueCount, syncedHDataCount);
             }
@@ -1820,6 +1833,10 @@ namespace SurveyonApi.Services
                 string dupFlag = !string.IsNullOrWhiteSpace(meta?.duplicate_remove_date) ? "y" : "n";
                 var (_, _, _, savedCnt) = await SaveResponsesAsync(targetPn, targetQnum, dupFlag, respArr, ct);
                 syncedResponses = savedCnt;
+            }
+            else if (codesArr.Count > 0)
+            {
+                await _mainRepo.SyncSurveyonVariablesAiOpenedAsync(targetPn, ct);
             }
 
             _logger.LogInformation(
@@ -2929,6 +2946,10 @@ namespace SurveyonApi.Services
             {
                 string dupFlag = !string.IsNullOrWhiteSpace(meta?.duplicate_remove_date) ? "y" : "n";
                 await SaveResponsesAsync(mergePn, mergeQnum, dupFlag, resultInArray, ct);
+            }
+            else if (resultLbArray.Count > 0)
+            {
+                await _mainRepo.SyncSurveyonVariablesAiOpenedAsync(mergePn, ct);
             }
 
             return new ExcelFullImportResult
