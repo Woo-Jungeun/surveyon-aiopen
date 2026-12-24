@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { apiRequest, INTERNAL_KEY, API_BASE } from '../api/client';
+import { apiRequest, API_BASE } from '../api/client';
 
 export default function ProRegisterModal({ isOpen, onClose, projectnum, proname, server, pof, user, onSuccess }) {
   const [activeTab, setActiveTab] = useState('db'); // 'db' | 'excel'
-  
+
   // DB Tab State
   const [dbItems, setDbItems] = useState([]);
   const [dbFilter, setDbFilter] = useState('all'); // 'all' | 'registered' | 'new'
@@ -20,7 +20,7 @@ export default function ProRegisterModal({ isOpen, onClose, projectnum, proname,
   const [showQnumSelectModal, setShowQnumSelectModal] = useState(false);
   const [loadingExcelParse, setLoadingExcelParse] = useState(false);
   const [submittingExcel, setSubmittingExcel] = useState(false);
-  
+
   const [toastMsg, setToastMsg] = useState('');
 
   const showToast = (msg) => {
@@ -101,7 +101,7 @@ export default function ProRegisterModal({ isOpen, onClose, projectnum, proname,
         const respData = data.resultjson || data;
         const msg = respData.message || respData.Message || '오픈데이터가 성공적으로 등록되었습니다.';
         showToast(msg);
-        
+
         // Auto refresh DB tab list so registered PID counts update in real-time
         await fetchDbSelectInfo();
 
@@ -142,9 +142,9 @@ export default function ProRegisterModal({ isOpen, onClose, projectnum, proname,
         headers: {
           'Content-Type': 'application/json',
           'X-Auth-Token': token,
-          'Authorization': token ? `Bearer ${token}` : '',
-          'X-Internal-Key': INTERNAL_KEY
+          'Authorization': token ? `Bearer ${token}` : ''
         },
+        credentials: 'include',
         body: JSON.stringify({ projectnum: projectnum || '' })
       });
 
@@ -185,9 +185,9 @@ export default function ProRegisterModal({ isOpen, onClose, projectnum, proname,
         method: 'POST',
         headers: {
           'X-Auth-Token': token,
-          'Authorization': token ? `Bearer ${token}` : '',
-          'X-Internal-Key': INTERNAL_KEY
+          'Authorization': token ? `Bearer ${token}` : ''
         },
+        credentials: 'include',
         body: formData
       });
       const data = await res.json();
@@ -197,7 +197,7 @@ export default function ProRegisterModal({ isOpen, onClose, projectnum, proname,
         const cols = result.columns || [];
         setParsedColumns(cols);
         setSampleRows(result.sample_rows || []);
-        
+
         // Default: Select all parsed question columns
         const allSet = new Set(cols.map(c => c.qnum));
         setSelectedQnums(allSet);
@@ -258,9 +258,9 @@ export default function ProRegisterModal({ isOpen, onClose, projectnum, proname,
         method: 'POST',
         headers: {
           'X-Auth-Token': token,
-          'Authorization': token ? `Bearer ${token}` : '',
-          'X-Internal-Key': INTERNAL_KEY
+          'Authorization': token ? `Bearer ${token}` : ''
         },
+        credentials: 'include',
         body: formData
       });
 

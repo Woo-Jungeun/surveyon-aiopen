@@ -22,24 +22,44 @@ namespace SurveyonApi.Controllers
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly IConfiguration _configuration;
         private readonly IAuthService _authService;
+        private readonly IWebHostEnvironment _env;
 
         public LoginController(
             IMainRepository mainRepository,
             IHttpClientFactory httpClientFactory, 
             IConfiguration configuration,
-            IAuthService authService) : base(mainRepository)
+            IAuthService authService,
+            IWebHostEnvironment env) : base(mainRepository)
         {
             _httpClientFactory = httpClientFactory;
             _configuration = configuration;
             _authService = authService;
+            _env = env;
         }
 
-        private string GetAesKey() => _configuration["AES256:Key"] ?? "cGZeWyxlli5N4FRSwMAsbbRoNzJEhFko";
-        private string GetAesIv()  => _configuration["AES256:IV"]  ?? "cGZeWyxlli5N4FRS";
+        private bool IsLegacyLoginEnabled()
+            => _configuration.GetValue<bool?>("Auth:EnableLegacyLocalLoginEndpoints") ?? _env.IsDevelopment();
+
+        private IActionResult BlockLegacyLoginInProduction()
+            => StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = "403",
+                Message = "중앙 통합 인증 서버(/APIs/p/Login)를 통해 로그인해 주세요."
+            });
+
+        private string GetAesKey() => _configuration["AES256:Key"]
+            ?? throw new InvalidOperationException("AES256:Key 설정이 누락되었습니다.");
+        private string GetAesIv()  => _configuration["AES256:IV"]
+            ?? throw new InvalidOperationException("AES256:IV 설정이 누락되었습니다.");
 
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {
+            if (!IsLegacyLoginEnabled())
+            {
+                HttpContext.Session.Clear();
+                return await ReturnResponse("777");
+            }
             // 1. 헤더 토큰 가져오기
             string token = string.Empty;
             if (Request.Headers.TryGetValue("X-Auth-Token", out var tokenHeader))
@@ -70,6 +90,8 @@ namespace SurveyonApi.Controllers
         [HttpPost("check")]
         public async Task<IActionResult> CheckLogin([FromBody] LoginRequest request)
         {
+            if (!IsLegacyLoginEnabled())
+                return BlockLegacyLoginInProduction();
             // [docs/main.md 지침] 필수 파라미터 누락 시 범용 에러 코드 703 반환
             if (request == null || string.IsNullOrEmpty(request.user) || string.IsNullOrEmpty(request.pass))
             {
@@ -90,7 +112,9 @@ namespace SurveyonApi.Controllers
             }
             catch { /* 복호화 실패 시 원문 사용 */ }
 
-            var allowedUsers = _configuration.GetSection("TestAuth:AllowedUsers").Get<List<LoginRequest>>();
+            var allowedUsers = _env.IsDevelopment()
+                ? _configuration.GetSection("TestAuth:AllowedUsers").Get<List<LoginRequest>>()
+                : null;
             var isTestUser = allowedUsers?.Any(u => u.user == user && u.pass == plainPass) ?? false;
 
             if (isTestUser)
@@ -232,6 +256,8 @@ namespace SurveyonApi.Controllers
         [HttpPost("check/cs")]
         public async Task<IActionResult> CheckLogin_customer([FromBody] LoginRequest_customer request)
         {
+            if (!IsLegacyLoginEnabled())
+                return BlockLegacyLoginInProduction();
             if (request == null || string.IsNullOrEmpty(request.user))
             {
                 return await ReturnError("703");
@@ -281,6 +307,8 @@ namespace SurveyonApi.Controllers
             [FromHeader(Name = "Authorization")] string? auth,
             [FromHeader(Name = "X-Internal-Key")] string? internalKey)
         {
+            if (!IsLegacyLoginEnabled())
+                return BlockLegacyLoginInProduction();
             if (string.IsNullOrWhiteSpace(internalKey))
             {
                 internalKey = _configuration["InternalAuth:InternalKey"];
@@ -318,6 +346,8 @@ namespace SurveyonApi.Controllers
             [FromHeader(Name = "hrc")] string? hrc,
             [FromHeader(Name = "X-Internal-Key")] string? internalKey)
         {
+            if (!IsLegacyLoginEnabled())
+                return BlockLegacyLoginInProduction();
             if (string.IsNullOrWhiteSpace(internalKey))
             {
                 internalKey = _configuration["InternalAuth:InternalKey"];

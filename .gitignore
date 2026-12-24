@@ -1,9 +1,23 @@
-# .NET build outputs
+# .NET build & publish outputs
 [Bb]in/
 [Oo]bj/
 [Pp]ublish/
+publish_clean/
 [Ll]og/
 [Ll]ogs/
+*.pdb
+
+# App settings & secrets (only appsettings.example.json is allowed)
+**/appsettings.json
+**/appsettings.*.json
+!**/appsettings.example.json
+*.pfx
+*.key
+*.pem
+*.bak
+*.sql
+*.zip
+test_*.py
 
 # Visual Studio / VS Code / JetBrains
 .vs/
@@ -17,9 +31,10 @@
 # Node / Frontend build outputs
 node_modules/
 dist/
-.env
-.env.local
-.env.*.local
+*.map
+**/.env
+**/.env.*
+!**/.env.example
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

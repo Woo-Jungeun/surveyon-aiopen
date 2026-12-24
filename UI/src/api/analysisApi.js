@@ -1,5 +1,5 @@
 import * as signalR from '@microsoft/signalr';
-import { apiRequest, API_BASE, INTERNAL_KEY } from './client';
+import { apiRequest, API_BASE } from './client';
 
 /**
  * AI오픈분석 › 분석 페이지 API 래퍼
@@ -88,9 +88,9 @@ export async function getAnalysisWorkerStatus(job, offset = 0, signal) {
       method: 'GET',
       headers: {
         'X-Auth-Token': token,
-        'Authorization': token ? `Bearer ${token}` : '',
-        'X-Internal-Key': INTERNAL_KEY
+        'Authorization': token ? `Bearer ${token}` : ''
       },
+      credentials: 'include',
       signal
     });
     return await res.json();
@@ -112,9 +112,9 @@ export async function downloadAnalysisExcel(projectnum, qnum, user) {
     method: 'GET',
     headers: {
       'X-Auth-Token': token,
-      'Authorization': token ? `Bearer ${token}` : '',
-      'X-Internal-Key': INTERNAL_KEY
-    }
+      'Authorization': token ? `Bearer ${token}` : ''
+    },
+    credentials: 'include'
   });
 
   if (!res.ok) {
@@ -160,9 +160,9 @@ export async function previewExcelCodes(file, projectnum, qnum) {
     method: 'POST',
     headers: {
       'X-Auth-Token': token,
-      'Authorization': token ? `Bearer ${token}` : '',
-      'X-Internal-Key': INTERNAL_KEY
+      'Authorization': token ? `Bearer ${token}` : ''
     },
+    credentials: 'include',
     body: formData
   });
 
@@ -181,9 +181,9 @@ export async function searchImportProjects(search = '') {
     method: 'GET',
     headers: {
       'X-Auth-Token': token,
-      'Authorization': token ? `Bearer ${token}` : '',
-      'X-Internal-Key': INTERNAL_KEY
-    }
+      'Authorization': token ? `Bearer ${token}` : ''
+    },
+    credentials: 'include'
   });
   return await res.json();
 }
@@ -196,9 +196,9 @@ export async function getImportCodes(targetPn, targetQnum) {
     method: 'GET',
     headers: {
       'X-Auth-Token': token,
-      'Authorization': token ? `Bearer ${token}` : '',
-      'X-Internal-Key': INTERNAL_KEY
-    }
+      'Authorization': token ? `Bearer ${token}` : ''
+    },
+    credentials: 'include'
   });
   return await res.json();
 }

@@ -44,6 +44,9 @@ namespace SurveyonApi.Repositories
         private readonly IConfiguration _configuration;
         private readonly INewOldJsonService _newOldJsonService;
 
+        // MSSQL T_SamplingList_{projectnum} 동적 테이블명 식별자 화이트리스트 (SQL Injection 원천 차단)
+        private static readonly Regex SafeSamplingTableSuffixRegex = new(@"^[A-Za-z0-9_\-]{1,64}$", RegexOptions.Compiled);
+
         private static readonly Regex CleanAnswerRegex = new Regex(
             @"[^\p{L}\p{N}\s.,!?@#$%^&*()\[\]{}\-_=+~`|:;""'<>\\\/]",
             RegexOptions.Compiled);
@@ -465,11 +468,89 @@ namespace SurveyonApi.Repositories
         }
 
 
+        public async Task<DataTable> SelectProjectEnterByUserPermissionAsync(string userId, bool allowHrc, string search = "", CancellationToken ct = default)
+        {
+            string sql = @"
+                SELECT *
+                FROM public.project_enter
+                WHERE projectnum IN (
+                    SELECT projectnum
+                    FROM public.pro_permission
+                    WHERE userid = @userId
+                       OR userid = 'all'
+                       OR (@allowHrc = true AND userid = 'hrc')
+                )";
+
+            var parameters = new List<NpgsqlParameter>
+            {
+                new NpgsqlParameter("@userId", userId ?? ""),
+                new NpgsqlParameter("@allowHrc", allowHrc)
+            };
+
+            if (!string.IsNullOrEmpty(search))
+            {
+                sql += " AND (projectname LIKE @search OR projectpof LIKE @search OR projectnum LIKE @search) ";
+                parameters.Add(new NpgsqlParameter("@search", $"%{search}%"));
+            }
+
+            sql += " ORDER BY register_date DESC NULLS LAST, id/1 DESC";
+
+            try
+            {
+                return await _postgreLib.ExecuteQueryAsync(sql, parameters, ct: ct);
+            }
+            catch (Exception)
+            {
+                return new DataTable();
+            }
+        }
+
+        public async Task<bool> HasProjectPermissionAsync(string userId, string projectnum, bool allowHrc = true, CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(projectnum)) return false;
+            string cleanPn = projectnum.Trim();
+            string cleanUser = userId.Trim();
+
+            const string sql = @"
+                SELECT 1
+                FROM public.pro_permission p
+                WHERE (p.userid = @userId OR p.userid = 'all' OR (@allowHrc = true AND p.userid = 'hrc'))
+                  AND (
+                      p.projectnum = @pn
+                      OR p.projectnum IN (
+                          SELECT DISTINCT COALESCE(NULLIF(TRIM(merge_pn), ''), TRIM(projectnum))
+                          FROM public.project_list
+                          WHERE projectnum = @pn OR merge_pn = @pn
+                      )
+                  )
+                UNION ALL
+                SELECT 1
+                FROM public.project_enter pe
+                WHERE (pe.projectnum = @pn OR pe.merge_pn = @pn)
+                  AND pe.register_userid = @userId
+                LIMIT 1";
+
+            try
+            {
+                var dt = await _postgreLib.ExecuteQueryAsync(sql, new List<NpgsqlParameter>
+                {
+                    new("@userId", cleanUser),
+                    new("@pn", cleanPn),
+                    new("@allowHrc", allowHrc)
+                }, "Postgres", ct);
+                return dt != null && dt.Rows.Count > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public async Task<DataTable> select_project_enter_async(string pn, int gubun = 2, string search = "", CancellationToken ct = default)
         {
-            // 사용자 요청의 로직을 반영하여 쿼리 생성
-            string sql = $"SELECT * FROM public.project_enter WHERE projectnum IN ({pn}) ";
-            
+            // 기본값: 파라미터 바인딩 조회 (동적 SQL 문자열 직접 삽입 차단)
+            string sql = "SELECT * FROM public.project_enter WHERE projectnum = @pn ";
+
             if (gubun == 2)
             {
                 sql = "SELECT * FROM public.project_enter WHERE projectnum = @pn ";
@@ -485,9 +566,9 @@ namespace SurveyonApi.Repositories
             }
 
             var parameters = new List<NpgsqlParameter>();
-            if (gubun == 2 || gubun == 3)
+            if (gubun != 4)
             {
-                parameters.Add(new NpgsqlParameter("@pn", pn));
+                parameters.Add(new NpgsqlParameter("@pn", pn ?? ""));
             }
 
             if (!string.IsNullOrEmpty(search))
@@ -2633,10 +2714,12 @@ namespace SurveyonApi.Repositories
         public async Task<int> GetSamplingCompleteCountAsync(string projectNums, string type = "4", string servername = "", CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(projectNums)) return 0;
+            string cleanPn = projectNums.Trim();
+            if (!SafeSamplingTableSuffixRegex.IsMatch(cleanPn)) return 0;
             try
             {
                 string connectionKey = servername.Equals("QM", StringComparison.OrdinalIgnoreCase) ? "SqlServerqm_answer" : "SqlServer_answer";
-                string sql = "select count(*) from T_SamplingList_" + projectNums + " where answerStateCode = @statecode";
+                string sql = $"SELECT COUNT(*) FROM [T_SamplingList_{cleanPn}] WHERE answerStateCode = @statecode";
                 var parameters = new List<SqlParameter>
                 {
                     new SqlParameter("@statecode", int.Parse(type))
@@ -4840,21 +4923,25 @@ namespace SurveyonApi.Repositories
                 return (true, 0, surveyonPids.Count, openRegisteredCount, aiWaitCount, new List<string>(), new List<string>(), unregisteredOpen, onlyInOpen);
             }
 
-            // 3. 조사DB (SqlServer_answer 또는 SqlServerqm_answer) 조회
+            // 3. 조사DB (SqlServer_answer 또는 SqlServerqm_answer) 조회 (동적 테이블명 화이트리스트 검증 필수)
             try
             {
-                string connectionKey = sName.Equals("QM", StringComparison.OrdinalIgnoreCase) ? "SqlServerqm_answer" : "SqlServer_answer";
-                string sqlSurvey = $"SELECT PID FROM T_SamplingList_{projectnum} WHERE answerStateCode = 4";
-                var dtSurvey = await _msSqlLib.QueryAsync<dynamic>(sqlSurvey, null, connectionKey, ct: ct);
-                if (dtSurvey != null)
+                string cleanPn = projectnum.Trim();
+                if (SafeSamplingTableSuffixRegex.IsMatch(cleanPn))
                 {
-                    foreach (var item in dtSurvey)
+                    string connectionKey = sName.Equals("QM", StringComparison.OrdinalIgnoreCase) ? "SqlServerqm_answer" : "SqlServer_answer";
+                    string sqlSurvey = $"SELECT PID FROM [T_SamplingList_{cleanPn}] WHERE answerStateCode = 4";
+                    var dtSurvey = await _msSqlLib.QueryAsync<dynamic>(sqlSurvey, null, connectionKey, ct: ct);
+                    if (dtSurvey != null)
                     {
-                        var dict = item as IDictionary<string, object>;
-                        if (dict != null && dict.TryGetValue("PID", out var val) && val != null)
+                        foreach (var item in dtSurvey)
                         {
-                            string pidStr = val.ToString()?.Trim() ?? "";
-                            if (!string.IsNullOrEmpty(pidStr)) surveyPids.Add(pidStr);
+                            var dict = item as IDictionary<string, object>;
+                            if (dict != null && dict.TryGetValue("PID", out var val) && val != null)
+                            {
+                                string pidStr = val.ToString()?.Trim() ?? "";
+                                if (!string.IsNullOrEmpty(pidStr)) surveyPids.Add(pidStr);
+                            }
                         }
                     }
                 }

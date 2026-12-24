@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { apiRequest, INTERNAL_KEY, API_BASE } from '../api/client';
+import { apiRequest, API_BASE } from '../api/client';
 import ProRegisterModal from '../components/ProRegisterModal';
 import ProLabelRegisterModal from '../components/ProLabelRegisterModal';
 import HanqOptionModal from '../components/HanqOptionModal';
@@ -34,8 +34,8 @@ const getChipClass = (status) => {
 };
 
 export default function ProListPage({ userInfo, selectedPn, selectedProjectName, selectedServername, selectedPof, onBackToProjects, onLogout, onOpenAnalysis }) {
-  const user = (userInfo && userInfo.userid) || 'syhong';
-  const username = (userInfo && userInfo.username) || '홍소연';
+  const user = (userInfo && userInfo.userid) || '';
+  const username = (userInfo && userInfo.username) || '';
 
   const [projectnum, setProjectnum] = useState(selectedPn || '');
   const [projectName, setProjectName] = useState(selectedProjectName || '');
@@ -352,7 +352,7 @@ export default function ProListPage({ userInfo, selectedPn, selectedProjectName,
     if (endpoint) {
       try {
         const token = localStorage.getItem('X-Auth-Token') || '';
-        const urlWithQuery = `${API_BASE}${endpoint}?projectnum=${encodeURIComponent(projectnum)}&token=${encodeURIComponent(token)}`;
+        const urlWithQuery = `${API_BASE}${endpoint}?projectnum=${encodeURIComponent(projectnum)}`;
         
         showToast('파일 다운로드를 처리 중입니다...');
 
@@ -361,9 +361,9 @@ export default function ProListPage({ userInfo, selectedPn, selectedProjectName,
           headers: {
             'Content-Type': 'application/json',
             'X-Auth-Token': token,
-            'Authorization': token ? `Bearer ${token}` : '',
-            ...(INTERNAL_KEY ? { 'X-Internal-Key': INTERNAL_KEY } : {})
+            'Authorization': token ? `Bearer ${token}` : ''
           },
+          credentials: 'include',
           body: JSON.stringify({ projectnum })
         });
 

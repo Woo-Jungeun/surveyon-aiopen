@@ -21,7 +21,8 @@ namespace SurveyonApi.Controllers
     [Route("analysis")]
     public class AnalysisController : BaseController
     {
-        private static readonly Regex SafeId = new(@"^[\p{L}\p{N}_\-\.\(\)\s]{1,100}$", RegexOptions.Compiled);
+        // projectnum 식별자 검증 (공백 불허 — CLI 인자 분리 및 경로 오염 원천 차단)
+        private static readonly Regex SafeId = new(@"^[\p{L}\p{N}_\-\.\(\)]{1,100}$", RegexOptions.Compiled);
 
         private readonly IAnalysisService _service;
         private readonly IAnalysisRepository _repo;
@@ -400,9 +401,16 @@ namespace SurveyonApi.Controllers
 
         // ── 12. 워커 상태/로그 폴링 [GET /analysis/worker/status] ──
         [HttpGet("worker/status")]
-        public IActionResult WorkerStatus([FromQuery] string job, [FromQuery] int offset = 0)
+        public async Task<IActionResult> WorkerStatus([FromQuery] string job, [FromQuery] int offset = 0)
         {
             if (string.IsNullOrWhiteSpace(job)) return BadRequest(new { ok = false, error = "job required" });
+
+            string? jobPn = _workerService.GetJobProjectNum(job);
+            if (!string.IsNullOrEmpty(jobPn))
+            {
+                var permErr = await VerifyProjectPermissionAsync(jobPn, HttpContext.RequestAborted);
+                if (permErr != null) return permErr;
+            }
 
             var status = _workerService.GetStatus(job, offset);
             return Ok(new
@@ -421,9 +429,18 @@ namespace SurveyonApi.Controllers
 
         // ── 13. 워커 중지 [POST /analysis/worker/stop] ──
         [HttpPost("worker/stop")]
-        public IActionResult WorkerStop([FromBody] WorkerStartRequest req)
+        public async Task<IActionResult> WorkerStop([FromBody] WorkerStartRequest req)
         {
-            string job = req.jobId ?? req.qid ?? req.action ?? "";
+            string job = req?.jobId ?? req?.qid ?? req?.action ?? "";
+            string? targetPn = !string.IsNullOrWhiteSpace(req?.projectnum)
+                ? req.projectnum.Trim()
+                : _workerService.GetJobProjectNum(job);
+            if (!string.IsNullOrEmpty(targetPn))
+            {
+                var permErr = await VerifyProjectPermissionAsync(targetPn, HttpContext.RequestAborted);
+                if (permErr != null) return permErr;
+            }
+
             bool stopped = _workerService.StopJob(job);
             return Ok(new { ok = true, stopped, job });
         }
@@ -457,6 +474,8 @@ namespace SurveyonApi.Controllers
                 return await ReturnError("701");
 
             var ct = HttpContext.RequestAborted;
+            var permErr = await VerifyProjectPermissionAsync(pn, ct);
+            if (permErr != null) return permErr;
             try
             {
                 int? qid = await _service.ResolveQidAsync(pn, qn, ct);
@@ -474,12 +493,18 @@ namespace SurveyonApi.Controllers
 
         // ── 15. 통합 엑셀 업로드 (응답자+보기항목 일괄 검증 및 반영) [POST /analysis/import/excel] (레거시 gb="import_excel") ──
         [HttpPost("import/excel")]
+        [RequestSizeLimit(104_857_600)]
         public async Task<IActionResult> ImportExcel([FromForm] IFormFile? file, [FromForm] string? projectnum, [FromForm] string? qnum)
         {
             string pn = (projectnum ?? "").Trim();
             string qn = (qnum ?? "").Trim();
-            if (file == null || file.Length == 0 || string.IsNullOrEmpty(pn) || string.IsNullOrEmpty(qn) || !SafeId.IsMatch(pn) || qn.Length > 200)
+            if (string.IsNullOrEmpty(pn) || string.IsNullOrEmpty(qn) || !SafeId.IsMatch(pn) || qn.Length > 200)
                 return await ReturnError("701", "엑셀 파일 및 프로젝트/문항 정보가 필요합니다.");
+            if (!IsAllowedExcelUpload(file, out string fileError))
+                return await ReturnError("701", fileError);
+
+            var permErr = await VerifyProjectPermissionAsync(pn, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             try
             {
@@ -532,12 +557,18 @@ namespace SurveyonApi.Controllers
 
         // ── 15-2. 엑셀 보기 업로드 미리보기 [POST /analysis/import/excel-preview] ──
         [HttpPost("import/excel-preview")]
+        [RequestSizeLimit(104_857_600)]
         public async Task<IActionResult> PreviewExcel([FromForm] IFormFile? file, [FromForm] string? projectnum, [FromForm] string? qnum)
         {
             string pn = (projectnum ?? "").Trim();
             string qn = (qnum ?? "").Trim();
-            if (file == null || file.Length == 0 || string.IsNullOrEmpty(pn) || string.IsNullOrEmpty(qn))
+            if (string.IsNullOrEmpty(pn) || string.IsNullOrEmpty(qn) || !SafeId.IsMatch(pn) || qn.Length > 200)
                 return await ReturnError("701", "엑셀 파일 및 프로젝트/문항 정보가 필요합니다.");
+            if (!IsAllowedExcelUpload(file, out string fileError))
+                return await ReturnError("701", fileError);
+
+            var permErr = await VerifyProjectPermissionAsync(pn, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             try
             {
@@ -676,6 +707,10 @@ namespace SurveyonApi.Controllers
 
             var userError = await ValidateUser(req);
             if (userError != null) return (userError, "", "", "");
+
+            var permErr = await VerifyProjectPermissionAsync(pn, HttpContext.RequestAborted);
+            if (permErr != null) return (permErr, "", "", "");
+
             return (null, pn, qnum, EffectiveUser(req));
         }
 

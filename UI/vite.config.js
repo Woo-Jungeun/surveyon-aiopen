@@ -11,6 +11,9 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     base: './',
+    build: {
+      sourcemap: false
+    },
     define: {
       __API_BASE__: JSON.stringify(isProd ? '/APIs/o' : '/APIs/o')
     },

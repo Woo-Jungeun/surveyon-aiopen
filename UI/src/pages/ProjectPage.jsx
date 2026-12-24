@@ -46,8 +46,8 @@ const extractProjectArray = (res) => {
 };
 
 export default function ProjectPage({ userInfo, onLogout, onSelectProject }) {
-  const user = (userInfo && userInfo.userid) || 'syhong';
-  const username = (userInfo && userInfo.username) || '홍성용';
+  const user = (userInfo && userInfo.userid) || '';
+  const username = (userInfo && userInfo.username) || '';
 
   const [search, setSearch] = useState('');
   const [projectList, setProjectList] = useState([]);

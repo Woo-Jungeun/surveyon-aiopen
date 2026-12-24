@@ -29,6 +29,7 @@ namespace SurveyonApi.Services
         Task<string> StartJobAsync(string projectnum, string qnum, int qid, string action, WorkerCustomFlags? flags = null, CancellationToken ct = default);
         WorkerJobStatusDto GetStatus(string jobId, int offset = 0);
         bool StopJob(string jobId);
+        string? GetJobProjectNum(string jobId);
     }
 
     public class WorkerJobStatusDto
@@ -69,15 +70,24 @@ namespace SurveyonApi.Services
         private readonly ILogger<WorkerService> _logger;
         private readonly IHubContext<WorkerHub> _hubContext;
         private readonly IServiceScopeFactory _scopeFactory;
+        private readonly IConfiguration _configuration;
 
         public WorkerService(
             ILogger<WorkerService> logger,
             IHubContext<WorkerHub> hubContext,
-            IServiceScopeFactory scopeFactory)
+            IServiceScopeFactory scopeFactory,
+            IConfiguration configuration)
         {
             _logger = logger;
             _hubContext = hubContext;
             _scopeFactory = scopeFactory;
+            _configuration = configuration;
+        }
+
+        public string? GetJobProjectNum(string jobId)
+        {
+            if (string.IsNullOrWhiteSpace(jobId)) return null;
+            return Jobs.TryGetValue(jobId, out var state) ? state.ProjectNum : null;
         }
 
         public async Task<string> StartJobAsync(
@@ -100,37 +110,53 @@ namespace SurveyonApi.Services
                 IsYes(flags.RecallResponse) ||
                 IsYes(flags.TranslateResponse));
 
-            string arguments;
+            var argList = new List<string>
+            {
+                "--projectid", qid.ToString(),
+                "--projectnum", projectnum.Trim()
+            };
+
             if (hasActiveCustomFlags)
             {
-                var sb = new StringBuilder($"--projectid {qid} --projectnum {projectnum}");
-                if (IsYes(flags!.Classified)) sb.Append(" --classified_yn Y");
-                if (IsYes(flags.Response)) sb.Append(" --response_yn Y");
-                if (IsYes(flags.OpencodeCategory)) sb.Append(" --opencode_category_yn Y");
-                if (IsYes(flags.OpencodeResponse)) sb.Append(" --opencode_response_yn Y");
-                if (IsYes(flags.RecallResponse)) sb.Append(" --recall_response_yn Y");
+                if (IsYes(flags!.Classified)) { argList.Add("--classified_yn"); argList.Add("Y"); }
+                if (IsYes(flags.Response)) { argList.Add("--response_yn"); argList.Add("Y"); }
+                if (IsYes(flags.OpencodeCategory)) { argList.Add("--opencode_category_yn"); argList.Add("Y"); }
+                if (IsYes(flags.OpencodeResponse)) { argList.Add("--opencode_response_yn"); argList.Add("Y"); }
+                if (IsYes(flags.RecallResponse)) { argList.Add("--recall_response_yn"); argList.Add("Y"); }
                 if (IsYes(flags.TranslateResponse) || actionNorm is "translate" or "번역")
-                    sb.Append(" --translated_response_yn Y");
-                arguments = sb.ToString();
+                {
+                    argList.Add("--translated_response_yn");
+                    argList.Add("Y");
+                }
             }
             else
             {
-                string actionArg = actionNorm switch
+                switch (actionNorm)
                 {
-                    "analyze" or "보기" => "--classified_yn Y --opencode_category_yn Y",
-                    "translate" or "번역" => "--translated_response_yn Y",
-                    "respondent" or "응답" or "응답자" => "--response_yn Y --opencode_response_yn Y --recall_response_yn Y",
-                    "empty_etc" or "재분류" => "--recall_response_yn Y",
-                    _ => "--classified_yn Y --opencode_category_yn Y"
-                };
-                arguments = $"--projectid {qid} --projectnum {projectnum} {actionArg}";
+                    case "translate":
+                    case "번역":
+                        argList.AddRange(new[] { "--translated_response_yn", "Y" });
+                        break;
+                    case "respondent":
+                    case "응답":
+                    case "응답자":
+                        argList.AddRange(new[] { "--response_yn", "Y", "--opencode_response_yn", "Y", "--recall_response_yn", "Y" });
+                        break;
+                    case "empty_etc":
+                    case "재분류":
+                        argList.AddRange(new[] { "--recall_response_yn", "Y" });
+                        break;
+                    default:
+                        argList.AddRange(new[] { "--classified_yn", "Y", "--opencode_category_yn", "Y" });
+                        break;
+                }
             }
 
             string jobId = $"job_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}"[..28];
 
             var state = new JobState(jobId)
             {
-                ProjectNum = projectnum,
+                ProjectNum = projectnum.Trim(),
                 Qnum = qnum,
                 Action = actionNorm,
                 IsHanq = flags?.IsHanq == true,
@@ -138,18 +164,22 @@ namespace SurveyonApi.Services
             };
             Jobs[jobId] = state;
 
-            // Locate worker executable (worker_0427.exe 바이너리 직접 호출)
-            string[] possiblePaths = new[]
+            // Locate worker executable (appsettings Worker:ExecutablePath 우선 → 상대 배포/프로젝트 경로 탐색)
+            string? configuredExe = _configuration["Worker:ExecutablePath"]?.Trim();
+            var possiblePaths = new List<string>();
+            if (!string.IsNullOrEmpty(configuredExe))
             {
-                Path.Combine(Directory.GetCurrentDirectory(), "docs", "legacy_src", "worker_0427.exe"),
-                Path.Combine(Directory.GetCurrentDirectory(), "API", "docs", "legacy_src", "worker_0427.exe"),
+                possiblePaths.Add(configuredExe);
+            }
+            possiblePaths.AddRange(new[]
+            {
+                Path.Combine(AppContext.BaseDirectory, "worker_0427.exe"),
                 Path.Combine(AppContext.BaseDirectory, "docs", "legacy_src", "worker_0427.exe"),
                 Path.Combine(AppContext.BaseDirectory, "App_Data", "worker_0427.exe"),
-                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "docs", "legacy_src", "worker_0427.exe")),
-                @"d:\User_Data\Desktop\프로젝트\설문온\surveyon-aiopen-api\API\docs\legacy_src\worker_0427.exe",
-                @"D:\python\Antigravity\(261109)설문온_AIOPEN\API\docs\legacy_src\worker_0427.exe",
-                @"d:\python\Antigravity\(260113)설문온_APICORE\docs\legacy_src\worker_0427.exe"
-            };
+                Path.Combine(Directory.GetCurrentDirectory(), "docs", "legacy_src", "worker_0427.exe"),
+                Path.Combine(Directory.GetCurrentDirectory(), "API", "docs", "legacy_src", "worker_0427.exe"),
+                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "docs", "legacy_src", "worker_0427.exe"))
+            });
 
             string? exePath = null;
             foreach (var p in possiblePaths)
@@ -163,19 +193,43 @@ namespace SurveyonApi.Services
 
             if (exePath != null)
             {
-                _logger.LogInformation("[WorkerService] Starting worker_0427.exe at {ExePath} with args: {Args}", exePath, arguments);
-                StartRealProcess(state, exePath, arguments);
+                _logger.LogInformation("[WorkerService] Starting worker_0427.exe at {ExePath} with args: {Args}", exePath, string.Join(" ", argList));
+                StartRealProcess(state, exePath, argList);
             }
-            else
+            else if (_configuration.GetValue<bool>("Worker:AllowSimulationFallback", false))
             {
                 _logger.LogWarning("[WorkerService] worker_0427.exe not found! Falling back to simulated job for {Pn}/{Qnum} ({Action})", projectnum, qnum, action);
                 _ = Task.Run(() => RunSimulatedJobAsync(state, action, projectnum, qnum));
+            }
+            else
+            {
+                string missingMsg = "ERROR: AI 분석 워커 실행 파일(worker_0427.exe)을 찾을 수 없습니다. (API/docs/legacy_src/worker_0427.exe 경로 또는 Worker:ExecutablePath 설정을 확인하세요.)";
+                _logger.LogError("[WorkerService] {Msg} Searched: {Paths}", missingMsg, string.Join("; ", possiblePaths));
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(250);
+                    lock (state.LockObj)
+                    {
+                        state.Output.AppendLine(missingMsg);
+                        state.LastLine = missingMsg;
+                        state.HasError = true;
+                        state.IsCompleted = true;
+                        state.ExitCode = -1;
+                        state.UpdatedUtc = DateTime.UtcNow;
+                    }
+                    try
+                    {
+                        await _hubContext.Clients.Group(state.JobId).SendAsync("onLine", state.JobId, missingMsg, true);
+                        await _hubContext.Clients.Group(state.JobId).SendAsync("onCompleted", state.JobId, true, -1);
+                    }
+                    catch { }
+                });
             }
 
             return jobId;
         }
 
-        private void StartRealProcess(JobState state, string exePath, string arguments)
+        private void StartRealProcess(JobState state, string exePath, IReadOnlyList<string> argList)
         {
             string workingDir = Path.GetDirectoryName(exePath) ?? Directory.GetCurrentDirectory();
 
@@ -195,7 +249,6 @@ namespace SurveyonApi.Services
             {
                 FileName = exePath,
                 WorkingDirectory = workingDir,
-                Arguments = arguments,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 RedirectStandardInput = true,
@@ -204,6 +257,10 @@ namespace SurveyonApi.Services
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+            foreach (var arg in argList)
+            {
+                psi.ArgumentList.Add(arg);
+            }
 
             try
             {

@@ -17,6 +17,18 @@ export default function App() {
   const [analysisNavList, setAnalysisNavList] = useState([]);
 
   useEffect(() => {
+    // URL 쿼리에 ?token= 파라미터가 전달된 경우 즉시 읽고 주소창 히스토리에서 제거
+    try {
+      const url = new URL(window.location.href);
+      const urlToken = url.searchParams.get('token') || url.searchParams.get('X-Auth-Token');
+      if (urlToken) {
+        localStorage.setItem('X-Auth-Token', urlToken);
+        url.searchParams.delete('token');
+        url.searchParams.delete('X-Auth-Token');
+        window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+      }
+    } catch {}
+
     const storedUser = localStorage.getItem('userInfo');
     const token = localStorage.getItem('X-Auth-Token');
     if (storedUser && token) {

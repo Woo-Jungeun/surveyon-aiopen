@@ -64,6 +64,8 @@ namespace SurveyonApi.Controllers
             string server = string.IsNullOrEmpty(req.server) ? "rps" : req.server.Trim().ToLower();
             string user = ResolveEffectiveUser(req.user);
             var ct = HttpContext.RequestAborted;
+            var permErr = await VerifyProjectPermissionAsync(projectnum, ct);
+            if (permErr != null) return permErr;
 
             try
             {
@@ -80,7 +82,8 @@ namespace SurveyonApi.Controllers
             }
             catch (Exception ex)
             {
-                return await ReturnError("771", ex.Message);
+                Console.WriteLine($"[Pro_register/db_select ERROR] pn={projectnum}: {ex.Message}");
+                return await ReturnError("771", "오픈변수 목록 조회 중 오류가 발생했습니다.");
             }
         }
 
@@ -101,6 +104,8 @@ namespace SurveyonApi.Controllers
             string proname = req.proname?.Trim() ?? "";
             string user = ResolveEffectiveUser(req.user);
             var ct = HttpContext.RequestAborted;
+            var permErr = await VerifyProjectPermissionAsync(projectnum, ct);
+            if (permErr != null) return permErr;
 
             try
             {
@@ -168,7 +173,8 @@ namespace SurveyonApi.Controllers
             }
             catch (Exception ex)
             {
-                return await ReturnError("771", ex.Message);
+                Console.WriteLine($"[Pro_register/excel_sample ERROR] {ex.Message}");
+                return await ReturnError("771", "샘플 파일 다운로드 중 오류가 발생했습니다.");
             }
         }
 
@@ -177,6 +183,7 @@ namespace SurveyonApi.Controllers
         // ══════════════════════════════════════════════════════════════════════
         [HttpPost("excel_parse")]
         [Consumes("multipart/form-data")]
+        [RequestSizeLimit(104_857_600)]
         public async Task<IActionResult> ExcelParse(IFormFile? file)
         {
             if (file == null || file.Length == 0)
@@ -187,9 +194,9 @@ namespace SurveyonApi.Controllers
                 }
             }
 
-            if (file == null || file.Length == 0)
+            if (!IsAllowedExcelUpload(file, out string fileError))
             {
-                return await ReturnError("701", "업로드할 엑셀 파일을 선택하세요.");
+                return await ReturnError("701", fileError);
             }
 
             try
@@ -268,17 +275,18 @@ namespace SurveyonApi.Controllers
             }
             catch (Exception ex)
             {
-                return await ReturnError("764", ex.Message);
+                Console.WriteLine($"[Pro_register/excel_parse ERROR] {ex.Message}");
+                return await ReturnError("764", "엑셀 파일을 파싱할 수 없습니다. 파일 형식을 확인하세요.");
             }
         }
 
         // ══════════════════════════════════════════════════════════════════════
         // 5. 엑셀 기반 문항/응답 등록 [POST /pro_register/excel_enter]
-        //    - Multipart/form-data: 엑셀 파일 직접 업로드 & 서버 일괄 파싱 (413 방지, 전체 응답자 등록)
+        //    - Multipart/form-data: 엑셀 파일 직접 업로드 & 서버 일괄 파싱 (100MB 제한 + 확장자 검증)
         //    - Application/json: 기존 레거시 JSON 요청 하위 호환
         // ══════════════════════════════════════════════════════════════════════
         [HttpPost("excel_enter")]
-        [DisableRequestSizeLimit]
+        [RequestSizeLimit(104_857_600)]
         public async Task<IActionResult> ExcelEnter()
         {
             string projectnum = "";
@@ -307,6 +315,10 @@ namespace SurveyonApi.Controllers
 
                     if (file != null && file.Length > 0)
                     {
+                        if (!IsAllowedExcelUpload(file, out string excelErr))
+                        {
+                            return await ReturnError("701", excelErr);
+                        }
                         // Aspose.Cells 라이선스 적용
                         string licPath = System.IO.Path.Combine(AppContext.BaseDirectory, "License", "Aspose.Total.lic");
                         if (!System.IO.File.Exists(licPath)) licPath = System.IO.Path.Combine(Directory.GetCurrentDirectory(), "License", "Aspose.Total.lic");
@@ -488,6 +500,9 @@ namespace SurveyonApi.Controllers
                 {
                     return await ReturnError("701", "등록할 유효한 엑셀 데이터가 없거나 프로젝트 번호(projectnum)가 누락되었습니다.");
                 }
+
+                var permErr = await VerifyProjectPermissionAsync(projectnum, ct);
+                if (permErr != null) return permErr;
 
                 string datetime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
 
@@ -714,7 +729,8 @@ namespace SurveyonApi.Controllers
             }
             catch (Exception ex)
             {
-                return await ReturnError("761", ex.Message);
+                Console.WriteLine($"[Pro_register/excel_enter ERROR] pn={projectnum}: {ex.Message}");
+                return await ReturnError("761", "엑셀 데이터 등록 처리 중 오류가 발생했습니다.");
             }
         }
     }

@@ -214,11 +214,13 @@ namespace SurveyonApi.Repositories
             return (await _db.QueryAsync<AnalysisApiKeyRow>(sql, new { user, groupposition }, HOpen, ct)).ToList();
         }
 
-        // 레거시 Displayinfodb.GetTokenkey(user, rid).Item2 → rid 존재 여부만 확인 (키 원문 미조회)
+        // 레거시 Displayinfodb.GetTokenkey(user, rid).Item2 → rid 존재 및 유효한 OpenAI 시크릿 키(sk-...) 복호화 가능 여부 확인
         public async Task<bool> ApiKeyExistsAsync(int rid, CancellationToken ct = default)
         {
-            const string sql = "SELECT EXISTS (SELECT 1 FROM public.project_security WHERE rid = @rid)";
-            return await _db.ExecuteScalarAsync<bool>(sql, new { rid }, HOpen, ct);
+            const string sql = "SELECT key FROM public.project_security WHERE rid = @rid LIMIT 1";
+            string? rawKey = await _db.QueryFirstOrDefaultAsync<string>(sql, new { rid }, HOpen, ct);
+            if (string.IsNullOrWhiteSpace(rawKey)) return false;
+            return IsValidOpenAiSecretKey(DecryptApiKey(rawKey.Trim()));
         }
 
         // 레거시 selectcountryCode
@@ -388,7 +390,7 @@ namespace SurveyonApi.Repositories
 
         public async Task<(string secretKey, int keyId)> GetResolvedApiKeySecretAsync(int? apikeyid, string user, CancellationToken ct = default)
         {
-            // 1. 전달받은 apikeyid가 유효할 경우
+            // 1. 전달받은 apikeyid가 유효한 OpenAI 키(sk-...)일 경우
             if (apikeyid.HasValue && apikeyid.Value > 0)
             {
                 const string sql = "SELECT rid, key FROM public.project_security WHERE rid = @rid LIMIT 1";
@@ -396,14 +398,16 @@ namespace SurveyonApi.Repositories
                 if (dt.Rows.Count > 0)
                 {
                     string rawKey = dt.Rows[0]["key"]?.ToString()?.Trim() ?? "";
-                    if (!string.IsNullOrEmpty(rawKey))
+                    string decrypted = DecryptApiKey(rawKey);
+                    if (IsValidOpenAiSecretKey(decrypted))
                     {
-                        return (DecryptApiKey(rawKey), apikeyid.Value);
+                        return (decrypted, apikeyid.Value);
                     }
+                    _logger.LogWarning("[GetResolvedApiKeySecretAsync] 유효하지 않은 OpenAI 키 형식 무시(폴백 진행): rid={Rid} user={User}", apikeyid.Value, user);
                 }
             }
 
-            // 2. 사용자 기본 키 (pro_login.useapikey)
+            // 2. 사용자 기본 키 (pro_login.useapikey) — 유효한 OpenAI 키(sk-...)일 때만 채택
             const string sqlUser = "SELECT useapikey FROM public.pro_login WHERE userid = @user LIMIT 1";
             var userKeyDt = await _db.ExecuteQueryAsync(sqlUser, new List<NpgsqlParameter> { new("@user", user) }, HOpen, ct);
             if (userKeyDt.Rows.Count > 0 && int.TryParse(userKeyDt.Rows[0]["useapikey"]?.ToString(), out int uKeyId) && uKeyId > 0)
@@ -413,27 +417,37 @@ namespace SurveyonApi.Repositories
                 if (dt.Rows.Count > 0)
                 {
                     string rawKey = dt.Rows[0]["key"]?.ToString()?.Trim() ?? "";
-                    if (!string.IsNullOrEmpty(rawKey))
+                    string decrypted = DecryptApiKey(rawKey);
+                    if (IsValidOpenAiSecretKey(decrypted))
                     {
-                        return (DecryptApiKey(rawKey), uKeyId);
+                        return (decrypted, uKeyId);
                     }
+                    _logger.LogWarning("[GetResolvedApiKeySecretAsync] 사용자 기본 키(useapikey={KeyId})가 유효한 OpenAI 키 형식이 아니므로 회사 공용 키로 폴백합니다. user={User}", uKeyId, user);
                 }
             }
 
             // 3. 회사 공용 키 (username = 'hrc')
-            const string sqlHrc = "SELECT rid, key FROM public.project_security WHERE username = 'hrc' AND key IS NOT NULL AND key != '' ORDER BY id/1 LIMIT 1";
+            const string sqlHrc = "SELECT rid, key FROM public.project_security WHERE username = 'hrc' AND key IS NOT NULL AND key != '' ORDER BY id/1";
             var hrcDt = await _db.ExecuteQueryAsync(sqlHrc, null, HOpen, ct);
-            if (hrcDt.Rows.Count > 0)
+            foreach (DataRow row in hrcDt.Rows)
             {
-                int rid = int.TryParse(hrcDt.Rows[0]["rid"]?.ToString(), out int parsedRid) ? parsedRid : 28;
-                string rawKey = hrcDt.Rows[0]["key"]?.ToString()?.Trim() ?? "";
-                if (!string.IsNullOrEmpty(rawKey))
+                int rid = int.TryParse(row["rid"]?.ToString(), out int parsedRid) ? parsedRid : 28;
+                string rawKey = row["key"]?.ToString()?.Trim() ?? "";
+                string decrypted = DecryptApiKey(rawKey);
+                if (IsValidOpenAiSecretKey(decrypted))
                 {
-                    return (DecryptApiKey(rawKey), rid);
+                    return (decrypted, rid);
                 }
             }
 
             return ("", 0);
+        }
+
+        private static bool IsValidOpenAiSecretKey(string? key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return false;
+            string trimmed = key.Trim();
+            return trimmed.StartsWith("sk-", StringComparison.OrdinalIgnoreCase) && trimmed.Length >= 20;
         }
 
         private static string DecryptApiKey(string rawKey)

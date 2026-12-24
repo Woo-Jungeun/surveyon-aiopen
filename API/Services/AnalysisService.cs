@@ -134,23 +134,20 @@ namespace SurveyonApi.Services
                 promptText = promptText.Replace(AddMergeText, "").Trim();
             }
 
-            // API 키 선택값 (레거시: 문항 설정 → 사용자 범용 설정 순으로 덮어씀)
+            // API 키 선택값 (레거시: 문항 설정 → 사용자 범용 설정 순으로 덮어쓰되, 'test' 등 유효하지 않은 더미 키는 건너뜀)
             var userInfo = userTask.Result;
             string useapikey = userInfo?.useapikey?.ToString() ?? "";
             string keygubun = "";
-            if (listapikey != "") keygubun = listapikey;
-            if (useapikey != "") keygubun = useapikey;
+            if (listapikey != "" && int.TryParse(listapikey, out int listRid) && await _repo.ApiKeyExistsAsync(listRid, ct))
+            {
+                keygubun = listapikey;
+            }
+            if (useapikey != "" && int.TryParse(useapikey, out int useRid) && await _repo.ApiKeyExistsAsync(useRid, ct))
+            {
+                keygubun = useapikey;
+            }
 
-            string sellistapikey;
-            if (keygubun != "")
-            {
-                // 레거시 GetTokenkey(user, rid).Item2 = rid (없으면 빈 값)
-                sellistapikey = int.TryParse(keygubun, out int rid) && await _repo.ApiKeyExistsAsync(rid, ct) ? keygubun : "";
-            }
-            else
-            {
-                sellistapikey = "0";
-            }
+            string sellistapikey = keygubun != "" ? keygubun : "0";
 
             var apiKeys = await _repo.GetApiKeyListAsync(user, userInfo?.groupposition?.Trim() ?? "", ct);
             var apikeyArr = new JArray();

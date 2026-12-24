@@ -26,7 +26,7 @@ dotnet run --launch-profile http
   "HeaderName": "X-Auth-Token",
   "CacheSeconds": 30,
   "DisableAuth": false,
-  "InternalKey": "cGZeWyxlli5N4FRSwMAsbbRoNzJEhFkocore",
+  "InternalKey": "<SERVER_INTERNAL_S2S_KEY>",
   "InternalKeyHeaderName": "X-Internal-Key"
 }
 ```

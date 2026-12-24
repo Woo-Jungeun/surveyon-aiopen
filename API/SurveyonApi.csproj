@@ -6,6 +6,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
+  <!-- Release 배포 시 *.pdb 심볼 파일 생성 원천 차단 -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Dapper" Version="2.1.66" />
     <PackageReference Include="Experimental.System.Messaging" Version="1.2.0" />
@@ -17,6 +23,7 @@
     <PackageReference Include="OpenAI" Version="2.2.0" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
     <PackageReference Include="System.Drawing.Common" Version="8.0.11" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>
@@ -28,6 +35,14 @@
   <ItemGroup>
     <Content Include="License\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Excel\**" Exclude="Excel\temp\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 운영 서버 기존 appsettings*.json 덮어쓰기 사고 원천 차단 & 배포 불필요 폴더 제외 -->
+  <ItemGroup>
+    <Content Update="appsettings*.json" CopyToPublishDirectory="Never" />
+    <Compile Remove="publish\**;publish_clean\**;testdata\**;DataStorage\**" />
+    <Content Remove="publish\**;publish_clean\**;testdata\**;DataStorage\**" />
+    <None Remove="publish\**;publish_clean\**;testdata\**;DataStorage\**" />
   </ItemGroup>
 
   <!-- 레거시 참고 소스(docs/legacy_src)는 분석용이므로 빌드에서 제외하되, 파이썬 워커(worker_0427.exe)는 실행/배포 폴더에 포함 -->

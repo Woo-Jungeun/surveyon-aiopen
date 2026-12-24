@@ -21,6 +21,8 @@ namespace SurveyonApi.Repositories
         Task<string> GetUserNameAsync(string userId, CancellationToken ct = default);
         Task<string> GetUserLoginKeyAsync(string userId, CancellationToken ct = default);
         Task<DataTable> select_project_enter_async(string pn, int gubun = 1, string search = "", CancellationToken ct = default);
+        Task<DataTable> SelectProjectEnterByUserPermissionAsync(string userId, bool allowHrc, string search = "", CancellationToken ct = default);
+        Task<bool> HasProjectPermissionAsync(string userId, string projectnum, bool allowHrc = true, CancellationToken ct = default);
         Task<DataTable> select_surveyon_projects_async(string pn, int gubun = 1, CancellationToken ct = default);
         Task<DataTable> HSRT_pages_SelectExAsync(string pn, string user, CancellationToken ct = default);
         Task<DataTable> HdataSelectExAsync(string id,  CancellationToken ct = default);

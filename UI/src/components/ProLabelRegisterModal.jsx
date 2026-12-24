@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { INTERNAL_KEY, API_BASE } from '../api/client';
+import { API_BASE } from '../api/client';
 
 export default function ProLabelRegisterModal({ isOpen, onClose, projectnum, user, onSuccess }) {
   const [file, setFile] = useState(null);
@@ -38,9 +38,9 @@ export default function ProLabelRegisterModal({ isOpen, onClose, projectnum, use
         method: 'POST',
         headers: {
           'X-Auth-Token': token,
-          'Authorization': token ? `Bearer ${token}` : '',
-          'X-Internal-Key': INTERNAL_KEY
+          'Authorization': token ? `Bearer ${token}` : ''
         },
+        credentials: 'include',
         body: formData
       });
 

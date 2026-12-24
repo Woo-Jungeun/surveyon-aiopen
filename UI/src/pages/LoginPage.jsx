@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { apiRequest } from '../api/client';
 
 export default function LoginPage({ onLoginSuccess }) {
-  const [user, setUser] = useState('syhong');
-  const [pass, setPass] = useState('2402033');
+  const [user, setUser] = useState('');
+  const [pass, setPass] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [rememberMe, setRememberMe] = useState(false);

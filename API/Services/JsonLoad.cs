@@ -18,11 +18,11 @@ namespace SurveyonApi.Services
             _postgreLib = postgreLib;
         }
 
-        public async Task<object> SelectProListInfoAsync(string user, string sqltext, CancellationToken ct = default, bool isMaster = false)
+        public async Task<object> SelectProListInfoAsync(string user, string sqltext, CancellationToken ct = default, bool isMaster = false, bool allowHrc = true)
         {
             DataTable select_pro_enter_page_data = isMaster
                 ? await _mainRepository.select_project_enter_async("", 4, ct: ct)
-                : await _mainRepository.select_project_enter_async(sqltext, 1, ct: ct);
+                : await _mainRepository.SelectProjectEnterByUserPermissionAsync(user, allowHrc, "", ct);
             
             JArray listinfo = new JArray();
             if (select_pro_enter_page_data.Rows.Count > 0)

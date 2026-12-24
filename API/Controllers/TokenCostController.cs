@@ -30,8 +30,8 @@ namespace SurveyonApi.Controllers
         {
             try
             {
-                
-                string user = ""; // 필요한 경우 사용자 정보 가져오기
+                string user = ResolveEffectiveUser();
+                bool isMaster = IsMasterAccount;
                 DataTable dt = await _mainRepository.select_project_list_async(user, 115, "", "", "", "", HttpContext.RequestAborted);
 
                 // projectnum을 키로 사용하여 데이터 집계
@@ -99,6 +99,20 @@ namespace SurveyonApi.Controllers
                     // 비용 합산
                     float currentSum = (float)aggregatedData[pn]["tokens_cost_sum"];
                     aggregatedData[pn]["tokens_cost_sum"] = currentSum + tokens_cost_fin_lb + tokens_cost_fin_res;
+                }
+
+                // 마스터 계정(GroupCode == "12345678") 또는 내부 SYSTEM 호출이 아닌 일반 직원은 본인 권한(pro_permission) 프로젝트만 필터링
+                if (!isMaster && !string.IsNullOrEmpty(user) && !string.Equals(user, "SYSTEM", StringComparison.Ordinal) && aggregatedData.Count > 0)
+                {
+                    var permittedMap = await _mainRepository.GetBulkUserGroupsAsync(user, aggregatedData.Keys, HttpContext.RequestAborted);
+                    var unauthorizedKeys = aggregatedData.Keys
+                        .Where(pnKey => !permittedMap.ContainsKey(pnKey) &&
+                                        !string.Equals(aggregatedData[pnKey]["register_userid"]?.ToString(), user, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    foreach (var k in unauthorizedKeys)
+                    {
+                        aggregatedData.Remove(k);
+                    }
                 }
 
                 // 결과 리스트로 변환

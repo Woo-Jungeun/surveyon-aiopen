@@ -34,6 +34,8 @@ namespace SurveyonApi.Controllers
 
             string projectnum = req.projectnum.Trim();
             var ct = HttpContext.RequestAborted;
+            var permErr = await VerifyProjectPermissionAsync(projectnum, ct);
+            if (permErr != null) return permErr;
 
             try
             {
@@ -335,6 +337,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string servername = (req.servername ?? "").Trim().ToLower();
 
             if (string.IsNullOrEmpty(servername))
@@ -393,6 +397,8 @@ namespace SurveyonApi.Controllers
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
 
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string columnname = string.IsNullOrEmpty(req.column) ? "useYN" : req.column;
             string val = req.value ?? "0";
             if (columnname == "useYN")
@@ -430,6 +436,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string columnname = string.IsNullOrEmpty(req.column) ? "useYN" : req.column;
             string val = req.value ?? "0";
             if (columnname == "useYN")
@@ -461,6 +469,8 @@ namespace SurveyonApi.Controllers
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
 
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string columnname = string.IsNullOrEmpty(req.column) ? "project_lock" : req.column;
             string val = req.value ?? "0";
             if (columnname == "project_lock")
@@ -498,6 +508,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string columnname = string.IsNullOrEmpty(req.column) ? "project_lock" : req.column;
             string val = req.value ?? "0";
             if (columnname == "project_lock")
@@ -530,6 +542,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             // 원본은 val이 JObject이고 각 property를 순회하며 merge_qnum 업데이트
             var valToken = req.data;
@@ -573,6 +587,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             var arr = await _mainRepository.GetExportLbExcelJsonAsync(projectnum, HttpContext.RequestAborted);
             return await ReturnResponse("777", new JObject { ["resultjson"] = arr });
@@ -586,6 +602,8 @@ namespace SurveyonApi.Controllers
             string pn = projectnum ?? req?.projectnum ?? "";
             if (string.IsNullOrEmpty(pn)) return await ReturnError("701");
             string cleanPn = pn.Trim();
+            var permErrLb = await VerifyProjectPermissionAsync(cleanPn, HttpContext.RequestAborted);
+            if (permErrLb != null) return permErrLb;
 
             var arr = await _mainRepository.GetExportLbExcelJsonAsync(cleanPn, HttpContext.RequestAborted);
 
@@ -671,7 +689,7 @@ namespace SurveyonApi.Controllers
             catch (Exception ex)
             {
                 Console.WriteLine($"[ExportLbExcelFile ERROR] {ex}");
-                return await ReturnError("761", "엑셀 파일 생성 중 오류가 발생했습니다: " + ex.Message);
+                return await ReturnError("761", "엑셀 파일 생성 중 오류가 발생했습니다.");
             }
         }
 
@@ -681,6 +699,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             var (scriptText, _) = await _mainRepository.GetExportLbDpScriptWithProjectNameAsync(projectnum, HttpContext.RequestAborted);
             if (string.IsNullOrEmpty(scriptText))
@@ -713,6 +733,8 @@ namespace SurveyonApi.Controllers
         {
             string pn = projectnum ?? req?.projectnum ?? "";
             if (string.IsNullOrEmpty(pn)) return await ReturnError("701");
+            var permErr = await VerifyProjectPermissionAsync(pn.Trim(), HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             var (scriptText, projectName) = await _mainRepository.GetExportLbDpScriptWithProjectNameAsync(pn.Trim(), HttpContext.RequestAborted);
             if (string.IsNullOrEmpty(scriptText))
@@ -737,6 +759,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string user = ResolveEffectiveUser(req.user);
             string jsonLbPayload = req.data_lb?.ToString() ?? "";
             if (string.IsNullOrEmpty(jsonLbPayload)) return await ReturnError("701");
@@ -749,6 +773,7 @@ namespace SurveyonApi.Controllers
         // 9-1. 보기등록(ALL) 엑셀 파일 업로드 [POST /pro_list/import_lb_all_excel]
         [HttpPost("import_lb_all_excel")]
         [Consumes("multipart/form-data")]
+        [RequestSizeLimit(104_857_600)]
         public async Task<IActionResult> ImportLbAllExcel([FromForm] ProListImportLbAllExcelRequest req)
         {
             var file = req?.file;
@@ -763,10 +788,16 @@ namespace SurveyonApi.Controllers
             string pn = req?.projectnum ?? Request.Form["projectnum"].FirstOrDefault() ?? Request.Form["pn"].FirstOrDefault() ?? "";
             string userVal = ResolveEffectiveUser(req?.user ?? Request.Form["user"].FirstOrDefault());
 
-            if (file == null || file.Length == 0 || string.IsNullOrWhiteSpace(pn))
+            if (string.IsNullOrWhiteSpace(pn))
             {
                 return await ReturnError("701", "엑셀 파일 및 프로젝트 번호가 필요합니다.");
             }
+            if (!IsAllowedExcelUpload(file, out string fileError))
+            {
+                return await ReturnError("701", fileError);
+            }
+            var permErr = await VerifyProjectPermissionAsync(pn.Trim(), HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             try
             {
@@ -867,7 +898,7 @@ namespace SurveyonApi.Controllers
             catch (Exception ex)
             {
                 Console.WriteLine($"[ImportLbAllExcel ERROR] {ex.Message}\n{ex.StackTrace}");
-                return await ReturnError("700", $"엑셀 파싱 중 오류 발생: {ex.Message}");
+                return await ReturnError("700", "엑셀 파일 파싱 중 오류가 발생했습니다.");
             }
         }
 
@@ -877,6 +908,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             var arr = await _mainRepository.GetExportDataAllJsonAsync(projectnum, HttpContext.RequestAborted);
             return await ReturnResponse("777", new JObject { ["resultjson"] = arr });
@@ -890,6 +923,8 @@ namespace SurveyonApi.Controllers
             string pn = projectnum ?? req?.projectnum ?? "";
             if (string.IsNullOrEmpty(pn)) return await ReturnError("701");
             string cleanPn = pn.Trim();
+            var permErrAll = await VerifyProjectPermissionAsync(cleanPn, HttpContext.RequestAborted);
+            if (permErrAll != null) return permErrAll;
 
             DataTable dtExport = await _mainRepository.GetExportDataAllTableAsync(cleanPn, HttpContext.RequestAborted);
 
@@ -988,7 +1023,7 @@ namespace SurveyonApi.Controllers
             catch (Exception ex)
             {
                 Console.WriteLine($"[ExportDataAllFile ERROR] {ex}");
-                return await ReturnError("761", "엑셀 파일 생성 중 오류가 발생했습니다: " + ex.Message);
+                return await ReturnError("761", "엑셀 파일 생성 중 오류가 발생했습니다.");
             }
         }
 
@@ -998,6 +1033,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             var selectedVars = ExtractSelectedVars(req);
 
             bool success = await _mainRepository.UpdateFilterAllAsync(projectnum, selectedVars, HttpContext.RequestAborted);
@@ -1015,6 +1052,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string qnum = !string.IsNullOrEmpty(req.qnum) ? req.qnum.Trim() : (req.qid?.Trim() ?? "");
             var selectedVars = ExtractSelectedVars(req);
 
@@ -1036,6 +1075,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string qnum = !string.IsNullOrEmpty(req.qnum) ? req.qnum : (req.qid ?? "");
 
             JArray listinfo = await _mainRepository.GetFilterSelectQnumListAsync(projectnum, qnum, HttpContext.RequestAborted);
@@ -1050,6 +1091,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
 
             var finMap = new Dictionary<string, string>();
             if (req.data is JObject jo)
@@ -1090,6 +1133,8 @@ namespace SurveyonApi.Controllers
         {
             if (req == null || string.IsNullOrEmpty(req.projectnum)) return await ReturnError("701");
             string projectnum = req.projectnum.Trim();
+            var permErr = await VerifyProjectPermissionAsync(projectnum, HttpContext.RequestAborted);
+            if (permErr != null) return permErr;
             string columnName = string.IsNullOrEmpty(req.column) ? "useYN" : req.column;
             string val = req.value ?? "0";
 
@@ -1180,6 +1225,8 @@ namespace SurveyonApi.Controllers
             }
 
             var ct = HttpContext.RequestAborted;
+            var permErr = await VerifyProjectPermissionAsync(req.projectnum.Trim(), ct);
+            if (permErr != null) return permErr;
             try
             {
                 bool deleted = await _mainRepository.DeleteProjectListQuestionsAsync(req.projectnum, req.qnums, req.ids, ct);
@@ -1210,6 +1257,8 @@ namespace SurveyonApi.Controllers
             string pn = projectnum ?? body?["projectnum"]?.ToString() ?? "";
             if (string.IsNullOrWhiteSpace(pn)) return await ReturnError("701");
             var ct = HttpContext.RequestAborted;
+            var permErr = await VerifyProjectPermissionAsync(pn.Trim(), ct);
+            if (permErr != null) return permErr;
             try
             {
                 string? rawJson = await _mainRepository.GetOptionJsonAllAsync(pn.Trim(), ct);
@@ -1262,11 +1311,14 @@ namespace SurveyonApi.Controllers
         {
             if (req == null) return await ReturnError("701");
             string projectnum = req["projectnum"]?.ToString()?.Trim() ?? "";
-            string user = req["user"]?.ToString()?.Trim() ?? "";
+            // IDOR 방어: Body의 user 필드는 기존처럼 수용하되, 서버 내부에서는 토큰 검증 UserId로 강제 Override
+            string user = ResolveEffectiveUser(req["user"]?.ToString());
             var settings = req["settings"] as JObject ?? req["option_json_all"] as JObject;
 
             if (string.IsNullOrWhiteSpace(projectnum)) return await ReturnError("701");
             var ct = HttpContext.RequestAborted;
+            var permErr = await VerifyProjectPermissionAsync(projectnum, ct);
+            if (permErr != null) return permErr;
 
             try
             {

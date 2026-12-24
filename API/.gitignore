@@ -5,13 +5,25 @@ obj/
 *.user
 ClientTestUI/
 
-# Publish profiles
+# Publish profiles & clean publish outputs
 Properties/PublishProfiles/
+publish/
+publish_clean/
+*.pdb
+*.map
+*.pfx
+*.key
+*.bak
+*.sql
+*.zip
+test_*.py
 
-# App settings
+# App settings (only appsettings.example.json allowed in Git)
 appsettings.json
-appsettings.Development.json
-appsettings.Production.json
+appsettings.*.json
+!appsettings.example.json
+.env
+.env.*
 
 # Local data
 DataStorage/

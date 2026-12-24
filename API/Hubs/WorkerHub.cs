@@ -15,11 +15,22 @@ namespace SurveyonApi.Hubs
     {
         private readonly ILogger<WorkerHub> _logger;
         private readonly IRemoteAuthValidator _authValidator;
+        private readonly SurveyonApi.Services.IWorkerService _workerService;
+        private readonly SurveyonApi.Repositories.IMainRepository _mainRepository;
+        private readonly Microsoft.Extensions.Options.IOptions<AuthOptions> _authOpts;
 
-        public WorkerHub(ILogger<WorkerHub> logger, IRemoteAuthValidator authValidator)
+        public WorkerHub(
+            ILogger<WorkerHub> logger,
+            IRemoteAuthValidator authValidator,
+            SurveyonApi.Services.IWorkerService workerService,
+            SurveyonApi.Repositories.IMainRepository mainRepository,
+            Microsoft.Extensions.Options.IOptions<AuthOptions> authOpts)
         {
             _logger = logger;
             _authValidator = authValidator;
+            _workerService = workerService;
+            _mainRepository = mainRepository;
+            _authOpts = authOpts;
         }
 
         public override async Task OnConnectedAsync()
@@ -50,6 +61,29 @@ namespace SurveyonApi.Hubs
         {
             if (!string.IsNullOrWhiteSpace(job))
             {
+                var httpContext = Context.GetHttpContext();
+                var opt = _authOpts.Value;
+                string? jobPn = _workerService.GetJobProjectNum(job);
+                if (!string.IsNullOrEmpty(jobPn) && httpContext != null && !opt.DisableAuth)
+                {
+                    bool isMaster = httpContext.Items.TryGetValue("IsMasterAccount", out var m) && m is bool mb && mb;
+                    string userId = httpContext.Items["UserId"]?.ToString()?.Trim() ?? "";
+                    string mode = (opt.ProjectPermissionMode ?? "Audit").Trim();
+                    if (!isMaster && !string.IsNullOrEmpty(userId) && userId != "SYSTEM" && !string.Equals(mode, "Off", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool hasPerm = await _mainRepository.HasProjectPermissionAsync(userId, jobPn, allowHrc: true, Context.ConnectionAborted);
+                        if (!hasPerm)
+                        {
+                            if (string.Equals(mode, "Enforce", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _logger.LogWarning("[WorkerHub] Blocked unauthorized job group join: UserId={UserId} Job={Job} Pn={Pn}", userId, job, jobPn);
+                                throw new HubException("[403] 해당 작업에 대한 접근 권한이 없습니다.");
+                            }
+                            _logger.LogWarning("[WorkerHubAudit] User without explicit pro_permission joined job group (Audit): UserId={UserId} Job={Job} Pn={Pn}", userId, job, jobPn);
+                        }
+                    }
+                }
+
                 await Groups.AddToGroupAsync(Context.ConnectionId, job);
                 _logger.LogInformation("[WorkerHub] Client {ConnectionId} joined job group {Job}", Context.ConnectionId, job);
             }

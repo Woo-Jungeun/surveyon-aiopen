@@ -68,6 +68,8 @@ namespace SurveyonApi.Controllers
                 return await ReturnError("703");
             }
 
+            string clientIp = ResolvedClientIp;
+
             try
             {
                 // 큐마DB 목록 불러오기
@@ -111,8 +113,8 @@ namespace SurveyonApi.Controllers
                             try
                             {
                                 string effectiveToken = ExtractEffectiveToken(TokenKey);
-                                string result = await CallExternalApi(projectnum, user, effectiveToken);
-                                await CallExternalApi_srt(projectnum, user, effectiveToken);
+                                string result = await CallExternalApi(projectnum, user, effectiveToken, clientIp: clientIp);
+                                await CallExternalApi_srt(projectnum, user, effectiveToken, clientIp: clientIp);
                                 if (result == "OK")
                                 {
                                     //AI오픈 데이터 insert :  answer데이터 insert, list목록 insert
@@ -135,7 +137,7 @@ namespace SurveyonApi.Controllers
                             try
                             {
                                 string effectiveToken = ExtractEffectiveToken(TokenKey);
-                                string result = await CallExternalApi(projectnum, user, effectiveToken);
+                                string result = await CallExternalApi(projectnum, user, effectiveToken, clientIp: clientIp);
                                 return await ReturnResponse("777", new { message = "정상 접속", contents = "성공" });
                             }
                             catch (Exception ex)
@@ -226,25 +228,20 @@ namespace SurveyonApi.Controllers
                     string search = req.search ?? "";
                     string gubun = "1";
 
-                    string sqltext = "";
+                    bool allowHrc = true;
                     if (!isMaster)
                     {
                         var userInfo = await _mainRepository.SelectProLoginAsync(user, HttpContext.RequestAborted);
                         string groupposition = userInfo.GroupPosition;
-                        string escapedUser = user.Replace("'", "''");
-
-                        sqltext = $"select projectnum from public.pro_permission where (userid='{escapedUser}' or userid='all') ";
-                        if (groupposition != "일반" && groupposition != "고객")
-                        {
-                            sqltext = $"select projectnum from public.pro_permission where (userid='{escapedUser}' or userid='all' or userid='hrc') ";
-                        }
+                        allowHrc = groupposition != "일반" && groupposition != "고객";
                     }
 
-                    // 1. PostgreSQL 프로젝트 목록 0.03초(30ms) 즉시 반환 (마스터 계정은 pro_permission 필터 없이 전체 조회)
-                    object listinfo = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted, isMaster: isMaster);
+                    // 1. PostgreSQL 프로젝트 목록 0.03초(30ms) 즉시 반환 (파라미터 바인딩 기반 권한 조회, 마스터 계정은 전체 조회)
+                    object listinfo = await _jsonHong.SelectProListInfoAsync(user, "", HttpContext.RequestAborted, isMaster: isMaster, allowHrc: allowHrc);
 
                     // 2. 원격 MSSQL 2026 수집 및 자동 등록은 비동기 백그라운드 Task로 분리 (HTTP 응답 블로킹 제로)
                     string tokenKeyCopy = ExtractEffectiveToken(TokenKey);
+                    string clientIpCopy = clientIp;
                     _ = Task.Run(async () =>
                     {
                         try
@@ -320,7 +317,7 @@ namespace SurveyonApi.Controllers
                                     {
                                         if (!existingSurveyonProjects.Contains(projectnum))
                                         {
-                                            string result = await CallExternalApi(projectnum, user, tokenKeyCopy, httpOverride: httpClientFactory, configOverride: config, repoOverride: mainRepo);
+                                            string result = await CallExternalApi(projectnum, user, tokenKeyCopy, httpOverride: httpClientFactory, configOverride: config, repoOverride: mainRepo, clientIp: clientIpCopy);
                                             if (result == "OK")
                                             {
                                                 await InsertOpenData(projectnum, server, pof, proname, user, repoOverride: mainRepo, ct: CancellationToken.None);
@@ -328,7 +325,7 @@ namespace SurveyonApi.Controllers
                                         }
                                         if (!existingHsrtPages.Contains(projectnum))
                                         {
-                                            await CallExternalApi_srt(projectnum, user, tokenKeyCopy, httpOverride: httpClientFactory, configOverride: config, repoOverride: mainRepo);
+                                            await CallExternalApi_srt(projectnum, user, tokenKeyCopy, httpOverride: httpClientFactory, configOverride: config, repoOverride: mainRepo, clientIp: clientIpCopy);
                                         }
                                     }
                                     catch (Exception ex)
@@ -360,18 +357,12 @@ namespace SurveyonApi.Controllers
 
                     var progressState = _progressService.CreateOrGetJob(user, out string jobId, forceNew);
 
-                    string sqltext = "";
+                    bool allowHrc = true;
                     if (!isMaster)
                     {
                         var userInfo = await _mainRepository.SelectProLoginAsync(user, HttpContext.RequestAborted);
                         string groupposition = userInfo.GroupPosition;
-                        string escapedUser = user.Replace("'", "''");
-
-                        sqltext = $"select projectnum from public.pro_permission where (userid='{escapedUser}' or userid='all') ";
-                        if (groupposition != "일반" && groupposition != "고객")
-                        {
-                            sqltext = $"select projectnum from public.pro_permission where (userid='{escapedUser}' or userid='all' or userid='hrc') ";
-                        }
+                        allowHrc = groupposition != "일반" && groupposition != "고객";
                     }
 
                     if (progressState.Status == "completed" && !forceNew)
@@ -379,7 +370,7 @@ namespace SurveyonApi.Controllers
                         object? resultJson = progressState.ResultJson;
                         if (resultJson == null)
                         {
-                            resultJson = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted, isMaster: isMaster);
+                            resultJson = await _jsonHong.SelectProListInfoAsync(user, "", HttpContext.RequestAborted, isMaster: isMaster, allowHrc: allowHrc);
                             _progressService.CompleteJob(jobId, resultJson);
                         }
 
@@ -447,7 +438,7 @@ namespace SurveyonApi.Controllers
                     // check_progress_yn = 0 인 경우: 동기화 이벤트 대상이 없으므로 즉시 결과 반환 (프로그래스바 미구동)
                     if (check_progress_yn == 0)
                     {
-                        object listinfo = await _jsonHong.SelectProListInfoAsync(user, sqltext, HttpContext.RequestAborted, isMaster: isMaster);
+                        object listinfo = await _jsonHong.SelectProListInfoAsync(user, "", HttpContext.RequestAborted, isMaster: isMaster, allowHrc: allowHrc);
                         _progressService.CompleteJob(jobId, listinfo);
 
                         return await ReturnResponse("777", new
@@ -464,6 +455,7 @@ namespace SurveyonApi.Controllers
 
                     // check_progress_yn = 1 인 경우: 백그라운드 Task 구동하여 프로그래스바 수집 진행
                     string tokenKeyCopy = ExtractEffectiveToken(TokenKey);
+                    string clientIpCopy = clientIp;
                     _ = Task.Run(async () =>
                     {
                         using var scope = _scopeFactory.CreateScope();
@@ -534,7 +526,7 @@ namespace SurveyonApi.Controllers
                                 {
                                     if (!existingSurveyonProjects.Contains(projectnum))
                                     {
-                                        string result = await CallExternalApi(projectnum, user, tokenKeyCopy, httpOverride: httpClientFactory, configOverride: config, repoOverride: mainRepo);
+                                        string result = await CallExternalApi(projectnum, user, tokenKeyCopy, httpOverride: httpClientFactory, configOverride: config, repoOverride: mainRepo, clientIp: clientIpCopy);
                                         progressSvc.UpdateProgress(jobId, 92, "맵구성", totalCount, totalCount);
                                         if (result == "OK")
                                         {
@@ -551,7 +543,7 @@ namespace SurveyonApi.Controllers
                                         // H-SRT 대시보드 최초 등록
                                         if (!existingHsrtPages.Contains(projectnum))
                                         {
-                                            await CallExternalApi_srt(projectnum, user, tokenKeyCopy, httpOverride: httpClientFactory, configOverride: config, repoOverride: mainRepo);
+                                            await CallExternalApi_srt(projectnum, user, tokenKeyCopy, httpOverride: httpClientFactory, configOverride: config, repoOverride: mainRepo, clientIp: clientIpCopy);
                                         }
                                     }
                                 }
@@ -563,7 +555,7 @@ namespace SurveyonApi.Controllers
 
                             progressSvc.UpdateProgress(jobId, 92, "최종 프로젝트 목록 데이터 구성 중...", totalCount, totalCount);
 
-                            object listinfo = await jsonHong.SelectProListInfoAsync(user, sqltext, CancellationToken.None, isMaster: isMaster);
+                            object listinfo = await jsonHong.SelectProListInfoAsync(user, "", CancellationToken.None, isMaster: isMaster, allowHrc: allowHrc);
                             progressSvc.CompleteJob(jobId, listinfo);
                         }
                         catch (Exception ex)
@@ -850,7 +842,37 @@ namespace SurveyonApi.Controllers
             return effective;
         }
 
-        private async Task<string> CallExternalApi(string pn, string user, string TokenKey, IHttpClientFactory? httpOverride = null, Microsoft.Extensions.Configuration.IConfiguration? configOverride = null, IMainRepository? repoOverride = null)
+        private static void ApplyStandardS2SHeaders(HttpClient client, string userToken, Microsoft.Extensions.Configuration.IConfiguration configuration, string? clientIp)
+        {
+            client.DefaultRequestHeaders.Remove("X-Auth-Token");
+            client.DefaultRequestHeaders.Remove("Authorization");
+            client.DefaultRequestHeaders.Remove("X-Internal-Key");
+            client.DefaultRequestHeaders.Remove("X-Client-IP");
+
+            if (!string.IsNullOrWhiteSpace(userToken))
+            {
+                client.DefaultRequestHeaders.TryAddWithoutValidation("X-Auth-Token", userToken);
+                client.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Bearer " + userToken);
+            }
+
+            string? internalKey = configuration["Auth:InternalKey"] ?? configuration["InternalAuth:InternalKey"];
+            if (!string.IsNullOrWhiteSpace(internalKey))
+            {
+                string keyHeader = configuration["Auth:InternalKeyHeaderName"] ?? "X-Internal-Key";
+                client.DefaultRequestHeaders.TryAddWithoutValidation(keyHeader, internalKey);
+            }
+
+            if (!string.IsNullOrWhiteSpace(clientIp) &&
+                clientIp != "127.0.0.1" &&
+                clientIp != "::1" &&
+                !string.Equals(clientIp, "localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                string ipHeader = configuration["Auth:ClientIpHeaderName"] ?? "X-Client-IP";
+                client.DefaultRequestHeaders.TryAddWithoutValidation(ipHeader, clientIp);
+            }
+        }
+
+        private async Task<string> CallExternalApi(string pn, string user, string TokenKey, IHttpClientFactory? httpOverride = null, Microsoft.Extensions.Configuration.IConfiguration? configOverride = null, IMainRepository? repoOverride = null, string? clientIp = null)
         {
             var configuration = configOverride ?? _configuration;
             var httpClientFactory = httpOverride ?? _httpClientFactory;
@@ -880,22 +902,13 @@ namespace SurveyonApi.Controllers
 
             for (int attempt = 1; attempt <= maxRetries; attempt++)
             {
-                // 2차 시도 이상이거나 1차 시도 토큰이 빈 값인 경우: Token Auto-Healing
+                // 2차 시도 이상이거나 1차 시도 토큰이 빈 값인 경우: DB pro_login 테이블에서 user의 최신 loginkey 조회
                 if (attempt > 1 || string.IsNullOrWhiteSpace(currentToken))
                 {
-                    if (attempt == 2 || string.IsNullOrWhiteSpace(currentToken))
+                    string dbKey = await mainRepo.GetUserLoginKeyAsync(user, CancellationToken.None);
+                    if (!string.IsNullOrWhiteSpace(dbKey))
                     {
-                        // DB pro_login 테이블에서 user의 loginkey 조회
-                        string dbKey = await mainRepo.GetUserLoginKeyAsync(user, CancellationToken.None);
-                        if (!string.IsNullOrWhiteSpace(dbKey))
-                        {
-                            currentToken = dbKey;
-                        }
-                    }
-                    if ((attempt >= 3 || string.IsNullOrWhiteSpace(currentToken)) && string.IsNullOrWhiteSpace(currentToken))
-                    {
-                        // System InternalKey 대조
-                        currentToken = configuration["InternalAuth:InternalKey"] ?? "";
+                        currentToken = dbKey;
                     }
                 }
 
@@ -903,10 +916,7 @@ namespace SurveyonApi.Controllers
                 {
                     var client = httpClientFactory.CreateClient();
                     var content = new StringContent(json, Encoding.UTF8, "application/json");
-                    client.DefaultRequestHeaders.Remove("X-Auth-Token");
-                    client.DefaultRequestHeaders.Add("X-Auth-Token", currentToken);
-                    client.DefaultRequestHeaders.Remove("Authorization");
-                    client.DefaultRequestHeaders.Add("Authorization", "Bearer " + currentToken);
+                    ApplyStandardS2SHeaders(client, currentToken, configuration, clientIp);
 
                     var response = await client.PostAsync(url, content);
                     var responseText = await response.Content.ReadAsStringAsync();
@@ -947,7 +957,7 @@ namespace SurveyonApi.Controllers
             return lastResult;
         }
 
-        private async Task<string> CallExternalApi_srt(string pn, string user, string TokenKey, IHttpClientFactory? httpOverride = null, Microsoft.Extensions.Configuration.IConfiguration? configOverride = null, IMainRepository? repoOverride = null)
+        private async Task<string> CallExternalApi_srt(string pn, string user, string TokenKey, IHttpClientFactory? httpOverride = null, Microsoft.Extensions.Configuration.IConfiguration? configOverride = null, IMainRepository? repoOverride = null, string? clientIp = null)
         {
             var configuration = configOverride ?? _configuration;
             var httpClientFactory = httpOverride ?? _httpClientFactory;
@@ -979,17 +989,10 @@ namespace SurveyonApi.Controllers
             {
                 if (attempt > 1 || string.IsNullOrWhiteSpace(currentToken))
                 {
-                    if (attempt == 2 || string.IsNullOrWhiteSpace(currentToken))
+                    string dbKey = await mainRepo.GetUserLoginKeyAsync(user, CancellationToken.None);
+                    if (!string.IsNullOrWhiteSpace(dbKey))
                     {
-                        string dbKey = await mainRepo.GetUserLoginKeyAsync(user, CancellationToken.None);
-                        if (!string.IsNullOrWhiteSpace(dbKey))
-                        {
-                            currentToken = dbKey;
-                        }
-                    }
-                    if ((attempt >= 3 || string.IsNullOrWhiteSpace(currentToken)) && string.IsNullOrWhiteSpace(currentToken))
-                    {
-                        currentToken = configuration["InternalAuth:InternalKey"] ?? "";
+                        currentToken = dbKey;
                     }
                 }
 
@@ -997,10 +1000,7 @@ namespace SurveyonApi.Controllers
                 {
                     var client = httpClientFactory.CreateClient();
                     var content = new StringContent(json, Encoding.UTF8, "application/json");
-                    client.DefaultRequestHeaders.Remove("X-Auth-Token");
-                    client.DefaultRequestHeaders.Add("X-Auth-Token", currentToken);
-                    client.DefaultRequestHeaders.Remove("Authorization");
-                    client.DefaultRequestHeaders.Add("Authorization", "Bearer " + currentToken);
+                    ApplyStandardS2SHeaders(client, currentToken, configuration, clientIp);
 
                     var response = await client.PostAsync(url, content);
                     var responseText = await response.Content.ReadAsStringAsync();

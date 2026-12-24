@@ -62,6 +62,15 @@ namespace SurveyonApi.Controllers
         [HttpPost("chargecostup")]
         public async Task<IActionResult> UpdateChargeCost([FromBody] ChargeCostUpdateRequest req)
         {
+            if (!IsMasterAccount)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = "403",
+                    Message = "마스터 관리자만 충전 금액을 변경할 수 있습니다."
+                });
+            }
+
             try
             {
                 bool result = await _mainRepository.UpdateChargeCostAsync(req.chargecostInput, req.apigubun, HttpContext.RequestAborted);
